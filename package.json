@@ -1,0 +1,25 @@
+{
+  "name": "uninus-greenhouse-rule-engine-card",
+  "version": "0.1.0",
+  "description": "Home Assistant Lovelace card — UNiNUS greenhouse rule engine management: groups, rule chains, thresholds, records, dry-run, export/import.",
+  "type": "module",
+  "main": "uninus-greenhouse-rule-engine-card.js",
+  "scripts": {
+    "test": "node --test",
+    "build": "node scripts/build.mjs",
+    "check": "npm test && npm run build && node --check uninus-greenhouse-rule-engine-card.js",
+    "ci": "npm run check && git diff --check"
+  },
+  "keywords": [
+    "home-assistant",
+    "lovelace",
+    "hacs",
+    "greenhouse",
+    "rule-engine",
+    "custom-card"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "esbuild": "^0.25.6"
+  }
+}

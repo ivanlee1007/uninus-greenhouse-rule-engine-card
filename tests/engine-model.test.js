@@ -1,0 +1,354 @@
+// Rule-engine card model tests — payload mapping, validation, formatting,
+// templates. Run with `npm test` (node --test). No DOM, no hass.
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  CARD_TYPE, WS_PREFIX, TEMPLATES,
+  normalizeCardConfig, getStubCardConfig,
+  emptyGroup, emptyRule, emptyCondition, emptyBandCondition,
+  emptyStateCondition, emptyAction, emptyThreshold, emptyTarget, moveItem,
+  groupToSave, ruleToSave, actionToSave, thresholdToSave, condToSave,
+  groupFromWs, thresholdFromWs, thresholdSelectOptions, validateStaged,
+  fmtHit, fmtActionStatus, isCutoffRecord, fmtCutoff, fmtSnapshot,
+  templateSkeleton, parseClaimConflict,
+} from "../src/engine-model.js";
+
+test("config: normalize + stub", () => {
+  const cfg = normalizeCardConfig({
+    type: "custom:x", entry_id: "e1", entry_title: "T", junk: 1,
+  });
+  assert.equal(cfg.type, "custom:x");
+  assert.equal(cfg.entry_id, "e1");
+  assert.equal(cfg.entry_title, "T");
+  assert.equal("junk" in cfg, false);
+  const d = normalizeCardConfig(null);
+  assert.equal(d.type, CARD_TYPE);
+  assert.equal(d.entry_id, "");
+  assert.equal(getStubCardConfig().type, CARD_TYPE);
+  assert.equal(WS_PREFIX, "uninus_greenhouse_rule_engine/");
+});
+
+test("factories: defaults + unique seq", () => {
+  const r1 = emptyRule();
+  const r2 = emptyRule();
+  assert.notEqual(r1._seq, r2._seq);
+  assert.equal(r1.trigger, "level");
+  assert.equal(r1.cooldown, 180);
+  assert.equal(r1.max_runtime_seconds, null);
+  assert.equal(r1.source_loss, "hold");
+  assert.equal(r1.conditions.logic, "all");
+  assert.equal(r1.conditions.children.length, 1);
+  assert.equal(r1.conditions.children[0].kind, "compare");
+  assert.equal(emptyGroup().auto_master, true);
+  assert.equal(emptyAction().kind, "device_turn_on");
+  assert.equal(emptyAction().on_failure, "stop");
+  const t = emptyThreshold();
+  assert.equal(t.exported, false);
+  assert.equal(t.entity_id, "");
+  assert.equal(t.adopted, false);
+  assert.equal(t.min, -1000000);
+  assert.equal(t.max, 1000000);
+  const st = emptyStateCondition();
+  assert.equal(st.op, "eq");
+  assert.equal(st.value, "");
+  const band = emptyBandCondition();
+  assert.equal(band.zone, "in");
+  assert.equal(band.low.source, "threshold");
+  assert.equal(emptyTarget().source, "threshold");
+});
+
+test("moveItem: semantics + bounds (original untouched)", () => {
+  const list = ["a", "b", "c", "d"];
+  assert.deepEqual(moveItem(list, 0, 2), ["b", "c", "a", "d"]);
+  assert.deepEqual(list, ["a", "b", "c", "d"]);
+  assert.deepEqual(moveItem(list, 1, 1), list);
+  assert.deepEqual(moveItem(list, 9, 0), list);
+  assert.deepEqual(moveItem(list, 0, -1), list);
+});
+
+test("condToSave: three target sources", () => {
+  const base = {kind: "compare", sensor: "sensor.x", op: "gt"};
+  assert.deepEqual(
+    condToSave({...base, target: {source: "threshold", threshold_id: "t1", entity: "", value: ""}}),
+    {kind: "compare", sensor: "sensor.x", op: "gt", target: {threshold_id: "t1"}});
+  assert.deepEqual(
+    condToSave({...base, target: {source: "entity", threshold_id: "", entity: "sensor.y", value: ""}}),
+    {kind: "compare", sensor: "sensor.x", op: "gt", target: {entity: "sensor.y"}});
+  assert.deepEqual(
+    condToSave({...base, target: {source: "literal", threshold_id: "", entity: "", value: "25"}}),
+    {kind: "compare", sensor: "sensor.x", op: "gt", target: {value: 25}});
+  // text literal stays a string
+  assert.deepEqual(
+    condToSave({...base, target: {source: "literal", threshold_id: "", entity: "", value: "on"}}),
+    {kind: "compare", sensor: "sensor.x", op: "gt", target: {value: "on"}});
+});
+
+test("condToSave: band + state", () => {
+  const band = condToSave({
+    kind: "band", sensor: "s", zone: "below",
+    low: {source: "literal", value: "10"},
+    high: {source: "literal", value: 20},
+  });
+  assert.equal(band.kind, "band");
+  assert.equal(band.zone, "below");
+  assert.deepEqual(band.low, {value: 10});
+  assert.deepEqual(band.high, {value: 20});
+  const st = condToSave({kind: "state", sensor: "s", op: "eq", value: "on"});
+  assert.deepEqual(st, {kind: "state", sensor: "s", op: "eq", value: "on"});
+  // invalid state op falls back to eq; numeric-looking state value stays a string
+  const st2 = condToSave({kind: "state", sensor: "s", op: "gt", value: 5});
+  assert.equal(st2.op, "eq");
+  assert.equal(st2.value, "5");
+});
+
+test("ruleToSave: edge/duration/max_runtime gating + id omission", () => {
+  const edge = ruleToSave({
+    ...emptyRule(), name: "E", trigger: "edge", edge_direction: "falling",
+  });
+  assert.equal(edge.trigger, "edge");
+  assert.equal(edge.edge_direction, "falling");
+  const level = ruleToSave({
+    ...emptyRule(), name: "L", trigger: "level", edge_direction: "rising",
+  });
+  assert.equal(level.edge_direction, ""); // level rules clear the direction
+  const noMr = ruleToSave({...emptyRule(), name: "N"});
+  assert.equal("max_runtime_seconds" in noMr, false);
+  const withMr = ruleToSave({...emptyRule(), name: "M", max_runtime_seconds: 120});
+  assert.equal(withMr.max_runtime_seconds, 120);
+  const zeroMr = ruleToSave({...emptyRule(), name: "Z", max_runtime_seconds: 0});
+  assert.equal("max_runtime_seconds" in zeroMr, false);
+  assert.equal("id" in ruleToSave(emptyRule()), false);
+  assert.equal(ruleToSave({...emptyRule(), id: "r9"}).id, "r9");
+});
+
+test("actionToSave: per-kind payloads", () => {
+  assert.deepEqual(
+    actionToSave({...emptyAction(), kind: "device_turn_on", target: "switch.a"}),
+    {kind: "device_turn_on", target: "switch.a"});
+  assert.deepEqual(
+    actionToSave({...emptyAction(), kind: "cover_set_position", target: "cover.a", data: {position: 42}}),
+    {kind: "cover_set_position", target: "cover.a", data: {position: 42}});
+  assert.deepEqual(
+    actionToSave({...emptyAction(), kind: "service_call", service: "notify.persistent", data: {message: "hi", empty: ""}}),
+    {kind: "service_call", service: "notify.persistent", data: {message: "hi"}});
+  assert.deepEqual(
+    actionToSave({...emptyAction(), kind: "fire_event", event_type: "e1", data: {v: 1}, delay_after: 2.5, on_failure: "continue"}),
+    {kind: "fire_event", event_type: "e1", data: {v: 1}, delay_after: 2.5, on_failure: "continue"});
+  // non-actuation kinds carry no target key at all
+  assert.equal("target" in actionToSave({...emptyAction(), kind: "fire_event", event_type: "x"}), false);
+});
+
+test("thresholdToSave never sends entity_id; flags round-trip", () => {
+  const saved = thresholdToSave({
+    ...emptyThreshold(), id: "t1", name: "N", value: 5,
+    exported: true, entity_id: "number.x",
+  });
+  assert.equal("entity_id" in saved, false);
+  assert.equal(saved.exported, true);
+  const back = thresholdFromWs({...saved, adopted: false, engine_owned: true});
+  assert.equal(back.exported, true);
+  assert.equal(back.engine_owned, true);
+  assert.equal(back.entity_id, "");
+  const adopted = thresholdFromWs({
+    id: "a", name: "A", value: 1, min: 0, max: 9, step: 1,
+    exported: true, entity_id: "number.a", adopted: true, engine_owned: false,
+  });
+  assert.equal(adopted.adopted, true);
+  assert.equal(adopted.entity_id, "number.a");
+});
+
+test("group round-trip: ws → row → ws preserves semantics", () => {
+  const wsGroup = {
+    id: "g1", name: "群組", enabled: true, auto_master: false,
+    rules: [{
+      id: "r1", name: "規則", enabled: false, trigger: "edge",
+      edge_direction: "rising", duration_seconds: 0, cooldown: 30,
+      max_runtime_seconds: 90, source_loss: "alarm",
+      conditions: {
+        logic: "any",
+        children: [
+          {kind: "compare", sensor: "sensor.t", op: "lt", target: {threshold_id: "th1"}},
+          {kind: "state", sensor: "sensor.s", op: "ne", value: "off"},
+        ],
+      },
+      actions: [
+        {kind: "device_turn_on", target: "switch.a", service: "", event_type: "", data: {}, delay_after: 1.5, on_failure: "continue"},
+        {kind: "fire_event", target: "", service: "", event_type: "e", data: {m: "{value}"}, delay_after: 0, on_failure: "stop"},
+      ],
+    }],
+    runtime: {r1: {fired_count: 3}},
+    matched: {r1: true},
+  };
+  const row = groupFromWs(wsGroup);
+  assert.equal(row.auto_master, false);
+  assert.equal(row.rules[0].source_loss, "alarm");
+  assert.equal(row.rules[0].max_runtime_seconds, 90);
+  assert.equal(row.rules[0].conditions.logic, "any");
+  assert.equal(row.rules[0].conditions.children[0].target.source, "threshold");
+  assert.equal(row.rules[0].conditions.children[1].value, "off");
+  assert.equal(row.runtime.r1.fired_count, 3);
+  assert.equal(row.matched.r1, true);
+  const saved = groupToSave(row);
+  assert.equal(saved.id, "g1");
+  assert.equal(saved.auto_master, false);
+  const r = saved.rules[0];
+  assert.equal(r.enabled, false);
+  assert.equal(r.trigger, "edge");
+  assert.equal(r.edge_direction, "rising");
+  assert.equal(r.cooldown, 30);
+  assert.equal(r.max_runtime_seconds, 90);
+  assert.equal(r.source_loss, "alarm");
+  assert.deepEqual(r.conditions, wsGroup.rules[0].conditions);
+  assert.deepEqual(r.actions[0], {
+    kind: "device_turn_on", target: "switch.a", delay_after: 1.5, on_failure: "continue",
+  });
+  assert.deepEqual(r.actions[1], {
+    kind: "fire_event", event_type: "e", data: {m: "{value}"},
+  });
+});
+
+test("validateStaged: clean staged → no errors", () => {
+  const g = emptyGroup();
+  g.name = "G";
+  g.rules = [{
+    ...emptyRule(), name: "R",
+    conditions: {
+      logic: "all",
+      children: [{kind: "compare", sensor: "s", op: "gt", target: {source: "literal", value: "5"}}],
+    },
+    actions: [{...emptyAction(), kind: "device_turn_on", target: "switch.a"}],
+  }];
+  assert.deepEqual(validateStaged({groups: [g], thresholds: []}), []);
+});
+
+test("validateStaged: threshold errors", () => {
+  const errors = validateStaged({
+    thresholds: [{name: "", value: "x", min: 10, max: 1, step: 0}],
+  });
+  assert.ok(errors.some((e) => e.includes("名稱必填")));
+  assert.ok(errors.some((e) => e.includes("值必須是數字")));
+  assert.ok(errors.some((e) => e.includes("最小值不得大於最大值")));
+  assert.ok(errors.some((e) => e.includes("step")));
+});
+
+test("validateStaged: rule + condition + action invariant errors", () => {
+  const mkRule = (over) => ({...emptyRule(), name: "R", ...over});
+  const cases = [
+    [mkRule({trigger: "edge"}), "邊緣觸發需要方向"],
+    [mkRule({trigger: "edge", edge_direction: "rising", duration_seconds: 5}), "邊緣觸發不能同時有持續時間"],
+    [mkRule({max_runtime_seconds: -3}), "最大運轉須為正數或留空"],
+    [mkRule({cooldown: -1}), "cooldown 不得為負"],
+    [mkRule({conditions: {logic: "all", children: []}}), "至少需要一個條件"],
+    [mkRule({conditions: {logic: "all", children: [{kind: "compare", sensor: "", op: "gt", target: emptyTarget()}]}}), "感測器必填"],
+    [mkRule({conditions: {logic: "all", children: [{kind: "compare", sensor: "s", op: "gt", target: {source: "entity", threshold_id: "", entity: "", value: ""}}]}}), "請填 entity id"],
+    [mkRule({conditions: {logic: "all", children: [{kind: "compare", sensor: "s", op: "gt", target: {source: "literal", threshold_id: "", entity: "", value: ""}}]}}), "請填值或改選"],
+    [mkRule({conditions: {logic: "all", children: [{kind: "band", sensor: "s", zone: "in", low: {source: "threshold", threshold_id: "", entity: "", value: ""}, high: {source: "threshold", threshold_id: "", entity: "", value: ""}}]}}), "請選擇門檻值"],
+    [mkRule({conditions: {logic: "all", children: [{kind: "state", sensor: "s", op: "eq", value: ""}]}}), "請填狀態值"],
+    [mkRule({actions: [{...emptyAction(), kind: "device_turn_on", target: ""}]}) , "請填目標 entity"],
+    [mkRule({actions: [{...emptyAction(), kind: "service_call", service: "bad"}]}) , "domain.name"],
+    [mkRule({actions: [{...emptyAction(), kind: "fire_event", event_type: "Bad Event"}]}) , "小寫英數字"],
+    [mkRule({actions: [{...emptyAction(), kind: "cover_set_position", target: "cover.a", data: {position: 150}}]}) , "0–100"],
+    [mkRule({actions: [{...emptyAction(), kind: "device_toggle", target: "switch.a", delay_after: -2}]}) , "delay_after"],
+  ];
+  for (const [rule, needle] of cases) {
+    const errors = validateStaged({groups: [{name: "G", rules: [rule]}]});
+    assert.ok(errors.some((e) => e.includes(needle)), `missing ${needle}: ${errors}`);
+  }
+});
+
+test("fmtHit: lane + marks + would_execute wording", () => {
+  const hit = {
+    rule_id: "r1", rule: "規則A", lane: "control",
+    would_execute: true, actionable: true, shadowed: false,
+    conditions: [
+      {kind: "compare", sensor: "sensor.t", op: "gt", target: {threshold_id: "th1"}, current: 25.5, matched: true},
+      {kind: "compare", sensor: "sensor.h", op: "lt", target: {value: 50}, current: null, matched: false},
+    ],
+  };
+  const line = fmtHit(hit);
+  assert.ok(line.includes("規則A［控制］"));
+  assert.ok(line.includes("門檻值 th1"));
+  assert.ok(line.includes("（現值 25.5）✓"));
+  assert.ok(line.includes("（現值 unknown）✗"));
+  assert.ok(line.includes("會執行"));
+  const blocked = fmtHit({...hit, would_execute: false, actionable: true});
+  assert.ok(blocked.includes("符合但未執行"));
+  const shadowed = fmtHit({...hit, shadowed: true, would_execute: false, actionable: false});
+  assert.ok(shadowed.includes("已被先手規則遮蔽"));
+  const cooldown = fmtHit({...hit, would_execute: false, actionable: false, cooldown_ok: false});
+  assert.ok(cooldown.includes("cooldown 抑制中"));
+});
+
+test("record formatting: action status + cutoff + snapshot", () => {
+  assert.equal(
+    fmtActionStatus({kind: "device_turn_on", target: "switch.a", status: "executed", feedback: "confirmed"}),
+    "開啟設備 switch.a 已執行・回授確認");
+  assert.equal(
+    fmtActionStatus({kind: "fire_event", status: "failed", detail: "boom"}),
+    "觸發事件 失敗（boom）");
+  assert.equal(isCutoffRecord({cutoff: {elapsed: 23.9, limit: 20, exceeded_by: 3.9}}), true);
+  assert.equal(isCutoffRecord({}), false);
+  assert.equal(
+    fmtCutoff({elapsed: 23.9, limit: 20, exceeded_by: 3.9}),
+    "超時截止：運轉 24s（上限 20s，超過 4s）");
+  assert.ok(fmtSnapshot({kind: "compare", sensor: "s", op: "gt", target: {value: 5}, current: 6, matched: true}).endsWith("✓"));
+  assert.ok(fmtSnapshot({kind: "state", sensor: "s", op: "ne", value: "off", current: "on", matched: false}).includes("≠ off"));
+  assert.ok(fmtSnapshot({kind: "band", sensor: "s", zone: "below", current: 3, matched: true}).includes("區間 below"));
+});
+
+test("templates: four keys + skeletons + unknown key", () => {
+  assert.deepEqual(TEMPLATES.map((t) => t.key),
+    ["hysteresis", "duration", "edge-alert", "shared-demand"]);
+  const h = templateSkeleton("hysteresis");
+  assert.equal(h.rules.length, 2);
+  assert.equal(h.rules[0].conditions.children[0].kind, "band");
+  assert.equal(h.rules[0].conditions.children[0].zone, "below");
+  assert.equal(h.rules[0].actions[0].kind, "device_turn_on");
+  assert.equal(h.rules[1].actions[0].kind, "device_turn_off");
+  const d = templateSkeleton("duration");
+  assert.equal(d.rules[0].duration_seconds, 60);
+  const e = templateSkeleton("edge-alert");
+  assert.equal(e.rules[0].trigger, "edge");
+  assert.equal(e.rules[0].edge_direction, "rising");
+  assert.equal(e.rules[1].edge_direction, "falling");
+  assert.equal(e.rules[0].actions[0].kind, "fire_event");
+  const s = templateSkeleton("shared-demand");
+  assert.equal(s.rules[0].actions[0].kind, "shared_demand_on");
+  assert.equal(s.rules[1].actions[0].kind, "shared_demand_off");
+  assert.equal(templateSkeleton("nope"), null);
+  // skeletons are structurally valid — only fill-in errors (sensor/target) remain
+  for (const t of TEMPLATES) {
+    const sk = t.build();
+    const errors = validateStaged({
+      groups: [{name: sk.name, rules: sk.rules.map((r) => ({...emptyRule(), ...r}))}],
+    });
+    assert.ok(
+      errors.every((er) =>
+        er.includes("感測器必填") || er.includes("請選擇門檻值") || er.includes("請填")),
+      `template ${t.key} unexpected errors: ${errors}`);
+  }
+});
+
+test("thresholdSelectOptions: labels + adopted flag", () => {
+  const opts = thresholdSelectOptions([
+    {id: "t1", name: "低溫", unit: "°C", adopted: false},
+    {id: "t2", name: "風速", unit: "", adopted: true},
+  ]);
+  assert.deepEqual(opts, [
+    {value: "t1", label: "低溫（°C）", adopted: false},
+    {value: "t2", label: "風速", adopted: true},
+  ]);
+  assert.deepEqual(thresholdSelectOptions(null), []);
+});
+
+test("parseClaimConflict: entity + named groups", () => {
+  const parsed = parseClaimConflict(
+    "drive target conflict — one target belongs to one group: input_boolean.test_toggle（M2D點火群組 / 其他群組）");
+  assert.equal(parsed.entity, "input_boolean.test_toggle");
+  assert.deepEqual(parsed.groups, ["M2D點火群組", "其他群組"]);
+  const none = parseClaimConflict("something else");
+  assert.equal(none.entity, "");
+  assert.deepEqual(none.groups, []);
+  assert.equal(none.raw, "something else");
+});

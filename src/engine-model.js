@@ -1,0 +1,878 @@
+// UNiNUS Greenhouse Rule Engine — card model (M3).
+//
+// Pure logic for the rule-engine management card: group/rule/threshold row
+// manipulation, WS payload ↔ editor row mapping (engine wire format:
+// condition TREES {logic, children}, three target sources — internal
+// threshold / external entity / literal — export-flag thresholds, adopted
+// read-only surfaces, action sequences with gates), client-side
+// pre-validation mirroring rules.py, dry-run hit and record formatting,
+// and the four verified templates. No DOM, no hass — unit-tested in
+// tests/engine-model.test.js.
+
+export const CARD_TYPE = "uninus-greenhouse-rule-engine-card";
+export const WS_PREFIX = "uninus_greenhouse_rule_engine/";
+
+// ---------------------------------------------------------------- constants
+
+export const OPS = ["gt", "lt", "ge", "le", "eq", "ne"];
+export const OP_LABELS = {
+  gt: "大於 >",
+  lt: "小於 <",
+  ge: "大於等於 ≥",
+  le: "小於等於 ≤",
+  eq: "等於 =",
+  ne: "不等於 ≠",
+};
+export const STATE_OPS = ["eq", "ne"];
+export const LOGICS = ["all", "any"];
+export const LOGIC_LABELS = {
+  all: "全部條件成立 (all)",
+  any: "任一條件成立 (any)",
+};
+export const CONDITION_KINDS = ["compare", "band", "state"];
+export const CONDITION_LABELS = {
+  compare: "數值比較",
+  band: "區間",
+  state: "狀態",
+};
+export const BAND_ZONES = ["below", "in", "above"];
+export const BAND_ZONE_LABELS = {
+  below: "低於下界",
+  in: "介於區間內",
+  above: "高於上界",
+};
+export const TARGET_SOURCES = ["threshold", "entity", "literal"];
+export const TARGET_SOURCE_LABELS = {
+  threshold: "內部門檻值",
+  entity: "外部 entity",
+  literal: "固定值",
+};
+export const TRIGGERS = ["level", "edge"];
+export const TRIGGER_LABELS = {
+  level: "水位（符合即算）",
+  edge: "邊緣（穿越瞬間）",
+};
+export const EDGE_DIRECTIONS = ["rising", "falling"];
+export const EDGE_LABELS = {rising: "上升穿越", falling: "下降穿越"};
+export const ACTION_KINDS = [
+  "cover_open", "cover_close", "cover_stop", "cover_set_position",
+  "device_turn_on", "device_turn_off", "device_toggle",
+  "shared_demand_on", "shared_demand_off",
+  "service_call", "fire_event",
+];
+export const ACTION_LABELS = {
+  cover_open: "開啟 cover",
+  cover_close: "關閉 cover",
+  cover_stop: "停止 cover",
+  cover_set_position: "設定 cover 位置",
+  device_turn_on: "開啟設備",
+  device_turn_off: "關閉設備",
+  device_toggle: "切換設備",
+  shared_demand_on: "共用需求 ON",
+  shared_demand_off: "共用需求 OFF",
+  service_call: "呼叫服務",
+  fire_event: "觸發事件",
+};
+// Drives a physical entity — the control-lane classification and the
+// D5/auto_master gating key off this set (integration const.py twin).
+export const ACTUATION_KINDS = [
+  "cover_open", "cover_close", "cover_stop", "cover_set_position",
+  "device_turn_on", "device_turn_off", "device_toggle",
+  "shared_demand_on", "shared_demand_off",
+];
+export const ON_FAILURE_MODES = ["stop", "continue"];
+export const ON_FAILURE_LABELS = {stop: "失敗即停", continue: "失敗仍繼續"};
+export const SOURCE_LOSS_POLICIES = ["hold", "stop", "alarm"];
+export const SOURCE_LOSS_LABELS = {
+  hold: "保持最後值",
+  stop: "停止驅動",
+  alarm: "觸發告警",
+};
+export const DEFAULT_COOLDOWN = 180;
+export const WIDE_MIN = -1000000;
+export const WIDE_MAX = 1000000;
+export const STATUS_LABELS = {
+  executed: "已執行",
+  failed: "失敗",
+  skipped: "跳過",
+  pending: "等待中",
+  "record-only": "僅記錄",
+};
+export const FEEDBACK_LABELS = {
+  confirmed: "回授確認",
+  unconfirmed: "回授未確認",
+  pending: "回授等待",
+};
+export const LANE_LABELS = {control: "控制", judgment: "研判"};
+// Placeholders allowed inside service_call / fire_event data templates
+// (integration const.py PLACEHOLDER_KEYS twin).
+export const PLACEHOLDER_KEYS = [
+  "sensor", "value", "current", "threshold", "unit",
+  "direction", "state", "rule", "group", "time",
+];
+
+// ------------------------------------------------------------------- config
+
+export function normalizeCardConfig(config) {
+  const cfg = config && typeof config === "object" ? config : {};
+  return {
+    type: cfg.type || CARD_TYPE,
+    entry_id: typeof cfg.entry_id === "string" ? cfg.entry_id : "",
+    entry_title: typeof cfg.entry_title === "string" ? cfg.entry_title : "",
+  };
+}
+
+export function getStubCardConfig() {
+  return {type: CARD_TYPE};
+}
+
+// ---------------------------------------------------------------- factories
+
+let _seq = 0;
+function nextSeq() {
+  _seq += 1;
+  return _seq;
+}
+
+export function emptyGroup() {
+  return {
+    id: "", // empty = new; server assigns
+    name: "",
+    enabled: true,
+    auto_master: true,
+    rules: [],
+    _open: false,
+    _seq: nextSeq(),
+  };
+}
+
+export function emptyRule() {
+  return {
+    id: "",
+    name: "",
+    enabled: true,
+    trigger: "level",
+    edge_direction: "",
+    duration_seconds: 0,
+    cooldown: DEFAULT_COOLDOWN,
+    max_runtime_seconds: null, // null = no cutoff tracking
+    source_loss: "hold",
+    conditions: {logic: "all", children: [emptyCondition()]},
+    actions: [],
+    _open: false,
+    _seq: nextSeq(),
+  };
+}
+
+export function emptyTarget() {
+  return {source: "threshold", threshold_id: "", entity: "", value: ""};
+}
+
+export function emptyCondition() {
+  return {
+    kind: "compare",
+    sensor: "",
+    op: "gt",
+    target: emptyTarget(),
+    _seq: nextSeq(),
+  };
+}
+
+export function emptyBandCondition() {
+  return {
+    kind: "band",
+    sensor: "",
+    zone: "in",
+    low: emptyTarget(),
+    high: emptyTarget(),
+    _seq: nextSeq(),
+  };
+}
+
+export function emptyStateCondition() {
+  return {
+    kind: "state",
+    sensor: "",
+    op: "eq",
+    value: "", // state values are always strings on the wire
+    _seq: nextSeq(),
+  };
+}
+
+export function emptyAction() {
+  return {
+    kind: "device_turn_on",
+    target: "",
+    service: "",
+    event_type: "",
+    data: {},
+    delay_after: 0,
+    on_failure: "stop",
+    _seq: nextSeq(),
+  };
+}
+
+export function emptyThreshold() {
+  return {
+    id: "",
+    name: "",
+    unit: "",
+    value: 0,
+    min: WIDE_MIN,
+    max: WIDE_MAX,
+    step: 0.1,
+    exported: false, // decision 2: opt-in; exporting creates a number entity
+    entity_id: "", // server-owned — never sent back
+    adopted: false, // adopted from rollup-causal — read-only surface
+    engine_owned: false,
+    _seq: nextSeq(),
+  };
+}
+
+/** Move an item from→to in a list (drag reorder). Returns a new list. */
+export function moveItem(list, from, to) {
+  const out = list.slice();
+  if (from < 0 || from >= out.length || to < 0 || to >= out.length || from === to) {
+    return out;
+  }
+  const [item] = out.splice(from, 1);
+  out.splice(to, 0, item);
+  return out;
+}
+
+// ------------------------------------------------------------- save mapping
+
+function coerceValue(raw) {
+  const asNumber = Number(raw);
+  const isNumber =
+    raw !== "" && raw !== null && raw !== undefined && !Number.isNaN(asNumber);
+  return isNumber ? asNumber : String(raw ?? "");
+}
+
+function targetToSave(t) {
+  if (!t) return {value: ""};
+  if (t.source === "threshold") return {threshold_id: t.threshold_id || ""};
+  if (t.source === "entity") return {entity: t.entity || ""};
+  return {value: coerceValue(t.value)};
+}
+
+function dataToSave(data) {
+  const out = {};
+  for (const [k, v] of Object.entries(data || {})) {
+    if (v === "" || v === null || v === undefined) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+export function nodeToSave(node) {
+  const src = node && typeof node === "object" ? node : {};
+  return {
+    logic: src.logic === "any" ? "any" : "all",
+    children: (src.children || []).map(condToSave),
+  };
+}
+
+export function condToSave(cond) {
+  const c = cond && typeof cond === "object" ? cond : {};
+  if (c.kind === "band") {
+    return {
+      kind: "band",
+      sensor: c.sensor || "",
+      zone: BAND_ZONES.includes(c.zone) ? c.zone : "in",
+      low: targetToSave(c.low),
+      high: targetToSave(c.high),
+    };
+  }
+  if (c.kind === "state") {
+    return {
+      kind: "state",
+      sensor: c.sensor || "",
+      op: STATE_OPS.includes(c.op) ? c.op : "eq",
+      value: String(c.value ?? ""),
+    };
+  }
+  return {
+    kind: "compare",
+    sensor: c.sensor || "",
+    op: OPS.includes(c.op) ? c.op : "gt",
+    target: targetToSave(c.target),
+  };
+}
+
+export function actionToSave(a) {
+  const action = a && typeof a === "object" ? a : {};
+  const payload = {kind: action.kind};
+  if (ACTUATION_KINDS.includes(action.kind)) {
+    payload.target = action.target || "";
+  }
+  if (action.kind === "cover_set_position") {
+    payload.data = {position: Number((action.data || {}).position) || 0};
+  } else if (action.kind === "service_call") {
+    payload.service = action.service || "";
+    payload.data = dataToSave(action.data);
+  } else if (action.kind === "fire_event") {
+    payload.event_type = action.event_type || "";
+    payload.data = dataToSave(action.data);
+  } else if (
+    action.data && typeof action.data === "object" &&
+    Object.keys(action.data).length > 0
+  ) {
+    payload.data = dataToSave(action.data);
+  }
+  const delay = Number(action.delay_after) || 0;
+  if (delay > 0) payload.delay_after = delay;
+  if (action.on_failure === "continue") payload.on_failure = "continue";
+  return payload;
+}
+
+/** Editor row → WS save payload (rule). New rules omit id (server assigns). */
+export function ruleToSave(rule) {
+  const r = rule && typeof rule === "object" ? rule : {};
+  const payload = {
+    name: r.name || "",
+    enabled: r.enabled !== false,
+    trigger: TRIGGERS.includes(r.trigger) ? r.trigger : "level",
+    edge_direction:
+      r.trigger === "edge"
+        ? (EDGE_DIRECTIONS.includes(r.edge_direction) ? r.edge_direction : "rising")
+        : "",
+    duration_seconds: Number(r.duration_seconds) || 0,
+    cooldown: Number(r.cooldown) || 0,
+    conditions: nodeToSave(r.conditions),
+    actions: (r.actions || []).map(actionToSave),
+  };
+  const mr = r.max_runtime_seconds;
+  if (mr !== null && mr !== undefined && mr !== "" && Number(mr) > 0) {
+    payload.max_runtime_seconds = Number(mr);
+  }
+  if (SOURCE_LOSS_POLICIES.includes(r.source_loss)) {
+    payload.source_loss = r.source_loss;
+  }
+  if (r.id) payload.id = r.id;
+  return payload;
+}
+
+/** Editor row → WS save payload (group). New groups omit id. */
+export function groupToSave(group) {
+  const g = group && typeof group === "object" ? group : {};
+  const payload = {
+    name: g.name || "",
+    enabled: g.enabled !== false,
+    auto_master: g.auto_master !== false,
+    rules: (g.rules || []).map(ruleToSave),
+  };
+  if (g.id) payload.id = g.id;
+  return payload;
+}
+
+/** Editor row → WS save payload (threshold). entity_id is server-owned —
+ *  it is NEVER sent back (a round-trip that omits it keeps the binding). */
+export function thresholdToSave(item) {
+  const t = item && typeof item === "object" ? item : {};
+  const payload = {
+    name: t.name || "",
+    unit: t.unit || "",
+    value: Number(t.value),
+    min: Number(t.min),
+    max: Number(t.max),
+    step: Number(t.step),
+    exported: !!t.exported,
+  };
+  if (t.id) payload.id = t.id;
+  return payload;
+}
+
+// --------------------------------------------------------------- WS mapping
+
+function targetFromWs(t) {
+  const raw = t && typeof t === "object" ? t : {};
+  if (raw.threshold_id) {
+    return {source: "threshold", threshold_id: raw.threshold_id, entity: "", value: ""};
+  }
+  if (raw.entity) {
+    return {source: "entity", threshold_id: "", entity: raw.entity, value: ""};
+  }
+  return {
+    source: "literal",
+    threshold_id: "",
+    entity: "",
+    value: raw.value !== null && raw.value !== undefined ? String(raw.value) : "",
+  };
+}
+
+export function nodeFromWs(raw) {
+  const node = raw && typeof raw === "object" ? raw : {};
+  return {
+    logic: node.logic === "any" ? "any" : "all",
+    children: (node.children || []).map(condFromWs),
+  };
+}
+
+export function condFromWs(raw) {
+  const c = raw && typeof raw === "object" ? raw : {};
+  if (c.kind === "band") {
+    return {
+      kind: "band",
+      sensor: c.sensor || "",
+      zone: BAND_ZONES.includes(c.zone) ? c.zone : "in",
+      low: targetFromWs(c.low),
+      high: targetFromWs(c.high),
+      _seq: nextSeq(),
+    };
+  }
+  if (c.kind === "state") {
+    return {
+      kind: "state",
+      sensor: c.sensor || "",
+      op: STATE_OPS.includes(c.op) ? c.op : "eq",
+      value: c.value !== null && c.value !== undefined ? String(c.value) : "",
+      _seq: nextSeq(),
+    };
+  }
+  return {
+    kind: "compare",
+    sensor: c.sensor || "",
+    op: OPS.includes(c.op) ? c.op : "gt",
+    target: targetFromWs(c.target),
+    _seq: nextSeq(),
+  };
+}
+
+export function actionFromWs(raw) {
+  const a = raw && typeof raw === "object" ? raw : {};
+  return {
+    kind: ACTION_KINDS.includes(a.kind) ? a.kind : "device_turn_on",
+    target: a.target || "",
+    service: a.service || "",
+    event_type: a.event_type || "",
+    data: a.data && typeof a.data === "object" ? {...a.data} : {},
+    delay_after: Number(a.delay_after) || 0,
+    on_failure: a.on_failure === "continue" ? "continue" : "stop",
+    _seq: nextSeq(),
+  };
+}
+
+/** WS rule payload → editor row (adds UI-only fields). */
+export function ruleFromWs(raw) {
+  const r = raw && typeof raw === "object" ? raw : {};
+  return {
+    id: r.id || "",
+    name: r.name || "",
+    enabled: r.enabled !== false,
+    trigger: TRIGGERS.includes(r.trigger) ? r.trigger : "level",
+    edge_direction: r.edge_direction || "",
+    duration_seconds: Number(r.duration_seconds) || 0,
+    cooldown: r.cooldown !== null && r.cooldown !== undefined
+      ? Number(r.cooldown)
+      : DEFAULT_COOLDOWN,
+    max_runtime_seconds: r.max_runtime_seconds !== null && r.max_runtime_seconds !== undefined
+      ? Number(r.max_runtime_seconds)
+      : null,
+    source_loss: SOURCE_LOSS_POLICIES.includes(r.source_loss) ? r.source_loss : "hold",
+    conditions: nodeFromWs(r.conditions),
+    actions: (r.actions || []).map(actionFromWs),
+    _open: false,
+    _seq: nextSeq(),
+  };
+}
+
+/** WS group payload (groups_list row, incl. runtime/matched maps) → editor row. */
+export function groupFromWs(raw) {
+  const g = raw && typeof raw === "object" ? raw : {};
+  return {
+    id: g.id || "",
+    name: g.name || "",
+    enabled: g.enabled !== false,
+    auto_master: g.auto_master !== false,
+    rules: (g.rules || []).map(ruleFromWs),
+    runtime: g.runtime && typeof g.runtime === "object" ? g.runtime : {},
+    matched: g.matched && typeof g.matched === "object" ? g.matched : {},
+    _open: false,
+    _seq: nextSeq(),
+  };
+}
+
+export function thresholdFromWs(raw) {
+  const t = raw && typeof raw === "object" ? raw : {};
+  return {
+    id: t.id || "",
+    name: t.name || "",
+    unit: t.unit || "",
+    value: Number(t.value) || 0,
+    min: t.min !== null && t.min !== undefined ? Number(t.min) : WIDE_MIN,
+    max: t.max !== null && t.max !== undefined ? Number(t.max) : WIDE_MAX,
+    step: t.step !== null && t.step !== undefined ? Number(t.step) : 0.1,
+    exported: !!t.exported,
+    entity_id: t.entity_id || "",
+    adopted: !!t.adopted,
+    engine_owned: !!t.engine_owned,
+    _seq: nextSeq(),
+  };
+}
+
+/** Select options for condition target pickers (internal thresholds only —
+ *  external entities and literals are free-text on the row). */
+export function thresholdSelectOptions(thresholds) {
+  return (thresholds || []).map((t) => ({
+    value: t.id,
+    label: t.name + (t.unit ? `（${t.unit}）` : ""),
+    adopted: !!t.adopted,
+  }));
+}
+
+// -------------------------------------------------------------- validation
+
+function validateTarget(t, tag, errors) {
+  if (!t) {
+    errors.push(`${tag}：缺少目標`);
+    return;
+  }
+  if (t.source === "threshold" && !String(t.threshold_id || "").trim()) {
+    errors.push(`${tag}：請選擇門檻值`);
+  }
+  if (t.source === "entity" && !String(t.entity || "").trim()) {
+    errors.push(`${tag}：請填 entity id`);
+  }
+  if (t.source === "literal" && (t.value === "" || t.value === null || t.value === undefined)) {
+    errors.push(`${tag}：請填值或改選門檻值／entity`);
+  }
+}
+
+function validateCond(c, tag, errors) {
+  if (!String((c || {}).sensor || "").trim()) {
+    errors.push(`${tag}：感測器必填`);
+    return;
+  }
+  if (c.kind === "band") {
+    if (!BAND_ZONES.includes(c.zone)) errors.push(`${tag}：區間位置無效`);
+    validateTarget(c.low, `${tag} 下界`, errors);
+    validateTarget(c.high, `${tag} 上界`, errors);
+    return;
+  }
+  if (c.kind === "state") {
+    if (!STATE_OPS.includes(c.op)) errors.push(`${tag}：狀態運算子僅限 ＝／≠`);
+    if (c.value === "" || c.value === null || c.value === undefined) {
+      errors.push(`${tag}：請填狀態值`);
+    }
+    return;
+  }
+  if (!OPS.includes(c.op)) errors.push(`${tag}：運算子無效`);
+  validateTarget(c.target, `${tag} 目標`, errors);
+}
+
+function validateNode(node, tag, errors) {
+  const children = (node && node.children) || [];
+  if (!children.length) errors.push(`${tag}：至少需要一個條件`);
+  children.forEach((c, ci) => validateCond(c, `${tag} 條件 #${ci + 1}`, errors));
+}
+
+function validateAction(a, tag, errors) {
+  if (!ACTION_KINDS.includes(a.kind)) {
+    errors.push(`${tag}：動作類型無效`);
+    return;
+  }
+  if (ACTUATION_KINDS.includes(a.kind) && !String(a.target || "").trim()) {
+    errors.push(`${tag}：請填目標 entity`);
+  }
+  if (a.kind === "service_call" &&
+      !/^[a-z0-9_]+\.[a-z0-9_]+$/.test(String(a.service || ""))) {
+    errors.push(`${tag}：服務須為 domain.name 格式`);
+  }
+  if (a.kind === "fire_event" && !/^[a-z0-9_]+$/.test(String(a.event_type || ""))) {
+    errors.push(`${tag}：事件類型須為小寫英數字`);
+  }
+  if (a.kind === "cover_set_position") {
+    const p = Number((a.data || {}).position);
+    if (Number.isNaN(p) || p < 0 || p > 100) {
+      errors.push(`${tag}：position 須為 0–100`);
+    }
+  }
+  if (!(Number(a.delay_after) >= 0)) errors.push(`${tag}：delay_after 不得為負`);
+  if (!ON_FAILURE_MODES.includes(a.on_failure)) {
+    errors.push(`${tag}：on_failure 無效`);
+  }
+}
+
+/** Client-side pre-validation before save; returns a list of zh-Hant errors.
+ *  Mirrors the integration's rules.py validators so a bad payload is caught
+ *  in the card, not as a WS error round-trip. */
+export function validateStaged(staged) {
+  const errors = [];
+  (staged.thresholds || []).forEach((t, i) => {
+    const tag = `門檻值 #${i + 1}`;
+    if (!String(t.name || "").trim()) errors.push(`${tag}：名稱必填`);
+    if (Number.isNaN(Number(t.value))) errors.push(`${tag}：值必須是數字`);
+    if (Number(t.min) > Number(t.max)) {
+      errors.push(`${tag}：最小值不得大於最大值`);
+    }
+    if (!(Number(t.step) > 0)) errors.push(`${tag}：step 必須大於 0`);
+    // Adopted thresholds are NOT an error here: thresholds_save carries them
+    // through untouched (the rc number entity stays the source). The card
+    // renders their value column read-only.
+  });
+  (staged.groups || []).forEach((g, gi) => {
+    const gtag = `群組 #${gi + 1}`;
+    if (!String(g.name || "").trim()) errors.push(`${gtag}：名稱必填`);
+    (g.rules || []).forEach((r, ri) => {
+      const tag = `${gtag} 規則 #${ri + 1}`;
+      if (!String(r.name || "").trim()) errors.push(`${tag}：名稱必填`);
+      if (!(Number(r.cooldown) >= 0)) errors.push(`${tag}：cooldown 不得為負`);
+      if (r.trigger === "edge" && !EDGE_DIRECTIONS.includes(r.edge_direction)) {
+        errors.push(`${tag}：邊緣觸發需要方向（上升／下降）`);
+      }
+      if (r.trigger === "edge" && Number(r.duration_seconds) > 0) {
+        errors.push(`${tag}：邊緣觸發不能同時有持續時間`);
+      }
+      if (r.max_runtime_seconds !== null && r.max_runtime_seconds !== undefined &&
+          r.max_runtime_seconds !== "" && !(Number(r.max_runtime_seconds) > 0)) {
+        errors.push(`${tag}：最大運轉須為正數或留空`);
+      }
+      validateNode(r.conditions, tag, errors);
+      (r.actions || []).forEach((a, ai) => {
+        validateAction(a, `${tag} 動作 #${ai + 1}`, errors);
+      });
+    });
+  });
+  return errors;
+}
+
+// ------------------------------------------------------- dry-run + records
+
+function targetText(c) {
+  const t = (c || {}).target || {};
+  if (t.threshold_id) return `門檻值 ${t.threshold_id}`;
+  if (t.entity) return String(t.entity);
+  return `值 ${t.value}`;
+}
+
+/** One-line zh-Hant summary of a dry-run hit (serialize_hit shape). */
+export function fmtHit(hit) {
+  const lane = LANE_LABELS[hit.lane] || hit.lane || "";
+  const conds = (hit.conditions || [])
+    .map((c) => {
+      const mark = c.matched ? "✓" : "✗";
+      let detail;
+      if (c.kind === "band") {
+        detail = `區間 ${c.zone || "?"}`;
+      } else if (c.kind === "state") {
+        detail = `${c.op === "ne" ? "≠" : "="} ${c.value}`;
+      } else {
+        detail = `${c.op} ${targetText(c)}`;
+      }
+      const current = c.current === null || c.current === undefined
+        ? "unknown"
+        : c.current;
+      return `${c.sensor || "?"} ${detail}（現值 ${current}）${mark}`;
+    })
+    .join("；");
+  let would;
+  if (hit.would_execute) would = "會執行";
+  else if (hit.actionable) would = "符合但未執行（D5／手動暫停）";
+  else would = "不執行";
+  const shadow = hit.shadowed ? "（已被先手規則遮蔽）" : "";
+  const cooldown = hit.cooldown_ok === false ? "（cooldown 抑制中）" : "";
+  return `${hit.rule || hit.rule_id}［${lane}］：${conds} → ${would}${shadow}${cooldown}`;
+}
+
+/** One dispatched action step as a zh-Hant label (record actions[]). */
+export function fmtActionStatus(a) {
+  const status = STATUS_LABELS[a.status] || a.status || "?";
+  const fb = a.feedback ? `・${FEEDBACK_LABELS[a.feedback] || a.feedback}` : "";
+  const detail = a.detail ? `（${a.detail}）` : "";
+  const name = ACTION_LABELS[a.kind] || a.kind;
+  const target = a.target ? ` ${a.target}` : "";
+  return `${name}${target} ${status}${fb}${detail}`;
+}
+
+export function isCutoffRecord(rec) {
+  return !!(rec && rec.cutoff);
+}
+
+/** zh-Hant summary of a cutoff record's verdict. */
+export function fmtCutoff(cutoff) {
+  const elapsed = Math.round(Number(cutoff.elapsed) || 0);
+  const limit = Math.round(Number(cutoff.limit) || 0);
+  const over = Math.round(Number(cutoff.exceeded_by) || 0);
+  return `超時截止：運轉 ${elapsed}s（上限 ${limit}s，超過 ${over}s）`;
+}
+
+/** Condition snapshot line for the records table (✓/✗ per condition). */
+export function fmtSnapshot(c) {
+  const mark = c.matched ? "✓" : "✗";
+  if (c.kind === "band") {
+    return `${c.sensor || "?"} 區間 ${c.zone || "?"}（現值 ${c.current ?? "unknown"}）${mark}`;
+  }
+  if (c.kind === "state") {
+    return `${c.sensor || "?"} ${c.op === "ne" ? "≠" : "="} ${c.value}（現值 ${c.current ?? "unknown"}）${mark}`;
+  }
+  return `${c.sensor || "?"} ${c.op} ${targetText(c)}（現值 ${c.current ?? "unknown"}）${mark}`;
+}
+
+// ---------------------------------------------------------------- templates
+
+// The four verified templates (plan §6): each returns a GROUP skeleton the
+// user fills in (sensors/thresholds/entities) before saving.
+export const TEMPLATES = [
+  {
+    key: "hysteresis",
+    name: "遲滯帶控制",
+    description: "帶寬往返回差：低於下界開啟、高於上界關閉（遮陰／補水式）",
+    build: () => ({
+      name: "遲滯帶控制",
+      rules: [
+        {
+          name: "低於下界→開啟",
+          trigger: "level",
+          cooldown: DEFAULT_COOLDOWN,
+          conditions: {
+            logic: "all",
+            children: [{
+              kind: "band", sensor: "", zone: "below",
+              low: {source: "threshold", threshold_id: "", entity: "", value: ""},
+              high: {source: "threshold", threshold_id: "", entity: "", value: ""},
+            }],
+          },
+          actions: [{kind: "device_turn_on", target: "", delay_after: 0, on_failure: "stop"}],
+        },
+        {
+          name: "高於上界→關閉",
+          trigger: "level",
+          cooldown: DEFAULT_COOLDOWN,
+          conditions: {
+            logic: "all",
+            children: [{
+              kind: "band", sensor: "", zone: "above",
+              low: {source: "threshold", threshold_id: "", entity: "", value: ""},
+              high: {source: "threshold", threshold_id: "", entity: "", value: ""},
+            }],
+          },
+          actions: [{kind: "device_turn_off", target: "", delay_after: 0, on_failure: "stop"}],
+        },
+      ],
+    }),
+  },
+  {
+    key: "duration",
+    name: "持續時間控制",
+    description: "條件持續 N 秒才驅動（風扇式；duration 留 0＝立即）",
+    build: () => ({
+      name: "持續時間控制",
+      rules: [
+        {
+          name: "持續符合→開啟",
+          trigger: "level",
+          duration_seconds: 60,
+          cooldown: DEFAULT_COOLDOWN,
+          conditions: {
+            logic: "all",
+            children: [{
+              kind: "compare", sensor: "", op: "gt",
+              target: {source: "threshold", threshold_id: "", entity: "", value: ""},
+            }],
+          },
+          actions: [{kind: "device_turn_on", target: "", delay_after: 0, on_failure: "stop"}],
+        },
+      ],
+    }),
+  },
+  {
+    key: "edge-alert",
+    name: "邊緣告警通知",
+    description: "穿越瞬間觸發一次：上升告警、下降恢復（水質式）",
+    build: () => ({
+      name: "邊緣告警通知",
+      rules: [
+        {
+          name: "上升穿越→告警",
+          trigger: "edge",
+          edge_direction: "rising",
+          cooldown: DEFAULT_COOLDOWN,
+          conditions: {
+            logic: "all",
+            children: [{
+              kind: "compare", sensor: "", op: "gt",
+              target: {source: "threshold", threshold_id: "", entity: "", value: ""},
+            }],
+          },
+          actions: [{
+            kind: "fire_event", target: "", service: "",
+            event_type: "uninus_alert", data: {message: "{rule}：{sensor}＝{value}{unit}"},
+            delay_after: 0, on_failure: "stop",
+          }],
+        },
+        {
+          name: "下降穿越→恢復",
+          trigger: "edge",
+          edge_direction: "falling",
+          cooldown: DEFAULT_COOLDOWN,
+          conditions: {
+            logic: "all",
+            children: [{
+              kind: "compare", sensor: "", op: "gt",
+              target: {source: "threshold", threshold_id: "", entity: "", value: ""},
+            }],
+          },
+          actions: [{
+            kind: "fire_event", target: "", service: "",
+            event_type: "uninus_recovered", data: {message: "{rule} 恢復"},
+            delay_after: 0, on_failure: "stop",
+          }],
+        },
+      ],
+    }),
+  },
+  {
+    key: "shared-demand",
+    name: "共用需求",
+    description: "命中→共用開關 ON；解除→OFF（多規則共用一個輸出）",
+    build: () => ({
+      name: "共用需求",
+      rules: [
+        {
+          name: "需求命中→共用 ON",
+          trigger: "level",
+          cooldown: DEFAULT_COOLDOWN,
+          conditions: {
+            logic: "all",
+            children: [{
+              kind: "compare", sensor: "", op: "gt",
+              target: {source: "threshold", threshold_id: "", entity: "", value: ""},
+            }],
+          },
+          actions: [{kind: "shared_demand_on", target: "", delay_after: 0, on_failure: "stop"}],
+        },
+        {
+          name: "需求解除→共用 OFF",
+          trigger: "level",
+          cooldown: DEFAULT_COOLDOWN,
+          conditions: {
+            logic: "all",
+            children: [{
+              kind: "compare", sensor: "", op: "gt",
+              target: {source: "threshold", threshold_id: "", entity: "", value: ""},
+            }],
+          },
+          actions: [{kind: "shared_demand_off", target: "", delay_after: 0, on_failure: "stop"}],
+        },
+      ],
+    }),
+  },
+];
+
+export function templateSkeleton(key) {
+  const t = TEMPLATES.find((x) => x.key === key);
+  return t ? t.build() : null;
+}
+
+/** Parse a claim_conflict WS message into {entity, groups} for clean UI. */
+export function parseClaimConflict(message) {
+  const text = String(message || "");
+  const m = text.match(/conflict[^:]*:\s*(.+?)（(.+?)）/);
+  if (!m) return {entity: "", groups: [], raw: text};
+  return {
+    entity: m[1].trim(),
+    groups: m[2].split("/").map((s) => s.trim()).filter(Boolean),
+    raw: text,
+  };
+}
