@@ -11,7 +11,8 @@ import {
   groupToSave, ruleToSave, actionToSave, thresholdToSave, condToSave,
   groupFromWs, thresholdFromWs, thresholdSelectOptions, validateStaged,
   fmtHit, fmtActionStatus, isCutoffRecord, fmtCutoff, fmtSnapshot,
-  templateSkeleton, parseClaimConflict,
+  templateSkeleton, templateToGroup, groupsReferencingSensor,
+  parseDataLines, formatDataLines, parseClaimConflict,
 } from "../src/engine-model.js";
 
 test("config: normalize + stub", () => {
@@ -340,6 +341,75 @@ test("thresholdSelectOptions: labels + adopted flag", () => {
     {value: "t2", label: "風速", adopted: true},
   ]);
   assert.deepEqual(thresholdSelectOptions(null), []);
+});
+
+test("templateToGroup: full editor rows + fill-in-only errors", () => {
+  const g = templateToGroup("hysteresis");
+  assert.equal(g.name, "遲滯帶控制");
+  assert.equal(g.id, "");
+  assert.equal(g.rules.length, 2);
+  assert.ok(g.rules.every((r) => r._seq > 0));
+  assert.ok(g.rules.every((r) => r._open === true));
+  assert.ok(
+    g.rules.every((r) => r.conditions.children.every((c) => c._seq > 0)));
+  assert.equal(g.rules[0].conditions.children[0].kind, "band");
+  assert.equal(g.rules[0].conditions.children[0].low.source, "threshold");
+  assert.ok(g.rules.every((r) => r.actions.every((a) => a._seq > 0)));
+  assert.equal(templateToGroup("nope"), null);
+  const errors = validateStaged({groups: [g]});
+  assert.ok(
+    errors.every((er) =>
+      er.includes("感測器必填") || er.includes("請選擇門檻值") || er.includes("請填")),
+    `unexpected errors: ${errors}`);
+});
+
+test("groupsReferencingSensor: condition sensors + entity targets", () => {
+  const mkGroup = (id, rules) => ({id, name: id, rules});
+  const g1 = mkGroup("g1", [{
+    id: "r1",
+    conditions: {logic: "all", children: [
+      {kind: "compare", sensor: "sensor.a", op: "gt",
+       target: {source: "threshold", threshold_id: "t1", entity: "", value: ""}},
+    ]},
+    actions: [],
+  }]);
+  const g2 = mkGroup("g2", [{
+    id: "r2",
+    conditions: {logic: "all", children: [
+      {kind: "compare", sensor: "sensor.b", op: "gt",
+       target: {source: "entity", threshold_id: "", entity: "sensor.a", value: ""}},
+    ]},
+    actions: [],
+  }]);
+  const g3 = mkGroup("g3", [{
+    id: "r3",
+    conditions: {logic: "all", children: [
+      {kind: "band", sensor: "sensor.c", zone: "in",
+       low: {source: "literal", threshold_id: "", entity: "", value: "1"},
+       high: {source: "entity", threshold_id: "", entity: "sensor.a", value: ""}},
+    ]},
+    actions: [],
+  }]);
+  const ids = (gs) => gs.map((g) => g.id);
+  assert.deepEqual(ids(groupsReferencingSensor([g1, g2, g3], "sensor.a")),
+    ["g1", "g2", "g3"]);
+  assert.deepEqual(ids(groupsReferencingSensor([g1, g2, g3], "sensor.c")), ["g3"]);
+  assert.deepEqual(groupsReferencingSensor([g1], ""), []);
+  assert.deepEqual(groupsReferencingSensor(null, "x"), []);
+});
+
+test("parseDataLines / formatDataLines round-trip", () => {
+  const obj = parseDataLines(
+    "message={sensor} is {value}{unit}\nlevel=5\n# comment\nflag=true\nbad line\n");
+  assert.deepEqual(obj, {
+    message: "{sensor} is {value}{unit}", level: 5, flag: true,
+  });
+  assert.equal(
+    formatDataLines(obj),
+    "message={sensor} is {value}{unit}\nlevel=5\nflag=true");
+  assert.deepEqual(parseDataLines(""), {});
+  assert.deepEqual(parseDataLines(null), {});
+  assert.deepEqual(parseDataLines("k={threshold}°C"), {k: "{threshold}°C"});
 });
 
 test("parseClaimConflict: entity + named groups", () => {

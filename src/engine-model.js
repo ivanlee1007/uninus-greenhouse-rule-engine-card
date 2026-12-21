@@ -865,6 +865,97 @@ export function templateSkeleton(key) {
   return t ? t.build() : null;
 }
 
+/** Template skeleton → a full editor GROUP row (all _seq fields filled,
+ *  ready for staged manipulation). Unknown key → null. */
+export function templateToGroup(key) {
+  const sk = templateSkeleton(key);
+  if (!sk) return null;
+  const group = emptyGroup();
+  group.name = sk.name;
+  group.rules = (sk.rules || []).map((r) => {
+    const row = {...emptyRule(), ...r};
+    const conds = r.conditions || {};
+    row.conditions = {
+      logic: conds.logic === "any" ? "any" : "all",
+      children: (conds.children || []).map((c) => ({...c, _seq: nextSeq()})),
+    };
+    row.actions = (r.actions || []).map(
+      (a) => ({...emptyAction(), ...a, _seq: nextSeq()})
+    );
+    row._open = true; // fresh template opens in the editor
+    row._seq = nextSeq();
+    return row;
+  });
+  return group;
+}
+
+// ------------------------------------------------- sensor → groups query
+
+function leafRefs(cond) {
+  const refs = [];
+  const c = cond || {};
+  if (c.sensor) refs.push(String(c.sensor));
+  const targets =
+    c.kind === "band" ? [c.low, c.high]
+      : c.kind === "compare" ? [c.target]
+        : [];
+  for (const t of targets) {
+    if (t && t.entity) refs.push(String(t.entity));
+  }
+  return refs;
+}
+
+function nodeRefs(node) {
+  const out = [];
+  if (!node) return out;
+  if (Array.isArray(node.children)) {
+    for (const child of node.children) out.push(...nodeRefs(child));
+  } else {
+    out.push(...leafRefs(node));
+  }
+  return out;
+}
+
+/** Which staged groups does this entity touch? (overview query — condition
+ *  sensors AND external entity targets, recursively through the tree). */
+export function groupsReferencingSensor(groups, sensorId) {
+  const want = String(sensorId || "").trim();
+  if (!want) return [];
+  return (groups || []).filter((g) =>
+    (g.rules || []).some((r) => nodeRefs(r.conditions).includes(want))
+  );
+}
+
+// ------------------------------------------------- action data line format
+
+/** "key=value" lines (one per line, # comments) → data object. Numbers and
+ *  true/false coerce; everything else stays a string (placeholders are
+ *  strings by design). */
+export function parseDataLines(text) {
+  const out = {};
+  for (const line of String(text || "").split("\n")) {
+    const t = line.trim();
+    if (!t || t.startsWith("#")) continue;
+    const eq = t.indexOf("=");
+    if (eq < 1) continue;
+    const k = t.slice(0, eq).trim();
+    let v = t.slice(eq + 1).trim();
+    if (/^-?\d+(\.\d+)?$/.test(v)) v = Number(v);
+    else if (v === "true") v = true;
+    else if (v === "false") v = false;
+    if (k) out[k] = v;
+  }
+  return out;
+}
+
+/** data object → "key=value" lines for the editor textarea. */
+export function formatDataLines(data) {
+  return Object.entries(data || {})
+    .map(([k, v]) =>
+      `${k}=${typeof v === "object" && v !== null ? JSON.stringify(v) : v}`)
+    .join("\n");
+}
+
 /** Parse a claim_conflict WS message into {entity, groups} for clean UI. */
 export function parseClaimConflict(message) {
   const text = String(message || "");

@@ -1,0 +1,1605 @@
+// UNiNUS Greenhouse Rule Engine — management card (M3-B).
+//
+// A management card (not a display card): pick the integration entry, edit
+// groups and their rule chains (drag to reorder), thresholds (per-threshold
+// export opt-in; adopted rollup-causal rows read-only through their own
+// number entities), flip the D5 actuation switch, dry-run against live
+// states, then save atomically through the engine's WS commands. Tabs:
+// 總覽｜規則鏈｜門檻值｜紀錄｜說明, plus a 匯出／匯入 panel. Design language:
+// the family design-A dense table (never regress to card/row stacks or
+// ghost-gray buttons). All dynamic values pass through esc(); UI text is
+// zh-Hant. Pure payload logic lives in engine-model.js (unit-tested).
+
+import {
+  ACTION_KINDS,
+  ACTION_LABELS,
+  ACTUATION_KINDS,
+  BAND_ZONE_LABELS,
+  BAND_ZONES,
+  CONDITION_KINDS,
+  CONDITION_LABELS,
+  DEFAULT_COOLDOWN,
+  EDGE_DIRECTIONS,
+  LOGIC_LABELS,
+  OPS,
+  OP_LABELS,
+  ON_FAILURE_LABELS,
+  ON_FAILURE_MODES,
+  PLACEHOLDER_KEYS,
+  SOURCE_LOSS_LABELS,
+  SOURCE_LOSS_POLICIES,
+  STATE_OPS,
+  TRIGGERS,
+  TRIGGER_LABELS,
+  TEMPLATES,
+  emptyAction,
+  emptyBandCondition,
+  emptyCondition,
+  emptyGroup,
+  emptyRule,
+  emptyStateCondition,
+  emptyThreshold,
+  fmtActionStatus,
+  fmtCutoff,
+  fmtHit,
+  fmtSnapshot,
+  formatDataLines,
+  getStubCardConfig,
+  groupFromWs,
+  groupToSave,
+  groupsReferencingSensor,
+  isCutoffRecord,
+  moveItem,
+  normalizeCardConfig,
+  parseClaimConflict,
+  parseDataLines,
+  ruleFromWs,
+  ruleToSave,
+  templateToGroup,
+  thresholdFromWs,
+  thresholdSelectOptions,
+  thresholdToSave,
+  validateStaged,
+} from "./engine-model.js";
+
+const DOM = "uninus_greenhouse_rule_engine";
+const D = DOM + "/";
+
+const esc = (s) =>
+  String(s == null ? "" : s).replace(
+    /[&<>"']/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])
+  );
+
+const BADGE_SHORT = {
+  cover_open: "開", cover_close: "閉", cover_stop: "停",
+  cover_set_position: "位", device_turn_on: "開", device_turn_off: "關",
+  device_toggle: "切", shared_demand_on: "需ON", shared_demand_off: "需OFF",
+  service_call: "服務", fire_event: "事件",
+};
+
+const STYLES = `
+  .rc { padding: 12px; font: 14px/1.5 var(--primary-font-family, sans-serif); color: var(--primary-text-color, #e8eaed); }
+  .rc .hd { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+  .rc h2 { margin: 0; font-size: 16px; }
+  .rc .chip { padding: 2px 8px; border-radius: 10px; font-size: 12px; border: 1px solid var(--divider-color, #4a505c); color: var(--secondary-text-color, #9aa0a6); }
+  .rc .chip.on { background: #b71c1c; border-color: #b71c1c; color: #fff; }
+  .rc .chip.ok { border-color: #2e7d32; color: #81c784; }
+  .rc .btn { background: var(--primary-color, #03a9f4); color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 13px; font-weight: 600; }
+  .rc .btn.sec { background: transparent; color: var(--primary-text-color, #e8eaed); border: 1px solid var(--divider-color, #4a505c); font-weight: 400; }
+  .rc .btn.danger { background: transparent; color: #e57373; border: 1px solid #b71c1c; font-weight: 400; }
+  .rc .btn.warn { background: #b71c1c; color: #fff; border: 0; }
+  .rc .btn:disabled { opacity: .5; cursor: not-allowed; }
+  .rc .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--divider-color, #4a505c); margin-bottom: 10px; }
+  .rc .tabs button { background: transparent; border: 0; border-bottom: 2px solid transparent; color: var(--secondary-text-color, #9aa0a6); padding: 8px 12px; cursor: pointer; font-size: 14px; border-radius: 0; font-weight: 400; }
+  .rc .tabs button.on { color: var(--primary-color, #03a9f4); border-bottom-color: var(--primary-color, #03a9f4); font-weight: 600; }
+  .rc input, .rc select, .rc textarea { background: var(--card-background-color, #1c222b); color: inherit; border: 1px solid var(--divider-color, #4a505c); border-radius: 5px; padding: 4px 6px; font-size: 13px; }
+  .rc textarea.txa { width: 100%; min-height: 46px; font-family: var(--code-font-family, monospace); font-size: 12.5px; box-sizing: border-box; }
+  .rc input.num { width: 78px; }
+  .rc input.txt { width: 150px; }
+  .rc .sec { border: 1px solid var(--divider-color, #4a505c); border-radius: 8px; margin-bottom: 10px; }
+  .rc .sec > h3 { margin: 0; padding: 8px 10px; font-size: 14px; border-bottom: 1px solid var(--divider-color, #4a505c); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+  .rc .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 7px 10px; border-bottom: 1px solid var(--divider-color, #2c313a); }
+  .rc .row:last-child { border-bottom: 0; }
+  .rc .row.drag { cursor: grab; }
+  .rc .row.drag.over { outline: 2px dashed var(--primary-color, #03a9f4); }
+  .rc .grip { opacity: .55; font-size: 15px; }
+  .rc .sub { padding: 8px 10px 10px 26px; background: var(--secondary-background-color, #262b33); }
+  .rc .sub .row { border-bottom: 0; padding: 4px 0; }
+  .rc .muted { opacity: .72; font-size: 12px; }
+  .rc .err { color: #ff8a80; font-size: 12px; margin: 4px 10px; }
+  .rc label.ck { display: flex; gap: 4px; align-items: center; font-size: 13px; }
+  .rc .doc { padding: 8px 12px; font-size: 13px; }
+  .rc .doc li { margin: 4px 0; }
+  .rc table.ft { width: 100%; border-collapse: collapse; }
+  .rc table.ft th { position: sticky; top: 0; background: var(--card-background-color, #1c222b); color: var(--secondary-text-color, #8fa0b0); font-size: 11px; text-transform: uppercase; letter-spacing: .4px; text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--divider-color, #4a505c); white-space: nowrap; z-index: 2; }
+  .rc table.ft td { padding: 6px 8px; border-bottom: 1px solid var(--divider-color, #2c313a); vertical-align: middle; font-size: 12.5px; }
+  .rc table.ft tr:nth-child(even) td { background: var(--secondary-background-color, #181e27); }
+  .rc table.ft tr.tr-hit td { box-shadow: inset 3px 0 0 #2e7d32; }
+  .rc table.ft tr.tr-cut td { box-shadow: inset 3px 0 0 #b71c1c; }
+  .rc table.ft tr.tr-off td.nm { color: var(--secondary-text-color, #6b7885); }
+  .rc td.nm { font-weight: 600; cursor: pointer; }
+  .rc td.nm:hover { color: var(--primary-color, #6db3f2); }
+  .rc .cond .op { color: #e0b341; }
+  .rc .cond .thr { color: #6db3f2; }
+  .rc .cond .and { color: #5b6a78; }
+  .rc .badge { display: inline-block; border-radius: 3px; padding: 1px 7px; font-size: 11px; margin-right: 4px; border: 1px solid; white-space: nowrap; }
+  .rc .badge.close { color: #ff9d9d; border-color: #8a2f2f; background: #2a1518; }
+  .rc .badge.open { color: #93d69a; border-color: #2e7d32; background: #14251a; }
+  .rc .badge.stop { color: #e6c07b; border-color: #8a6d2f; background: #262013; }
+  .rc .badge.cut { color: #ff9d9d; border-color: #b71c1c; background: #2a1518; font-weight: 700; }
+  .rc .badge.svc { color: #9fb0c0; border-color: #4a505c; background: transparent; }
+  .rc .badge.lane-c { color: #e0b341; border-color: #8a6d2f; background: #262013; }
+  .rc .badge.lane-j { color: #6db3f2; border-color: #2f5d8a; background: #14202a; }
+  .rc .audit { color: var(--secondary-text-color, #7d8b99); font-size: 11.5px; white-space: nowrap; }
+  .rc .sw { position: relative; width: 30px; height: 16px; display: inline-block; flex: 0 0 auto; }
+  .rc .sw input { opacity: 0; width: 0; height: 0; position: absolute; }
+  .rc .sw .tr { position: absolute; inset: 0; background: var(--divider-color, #33414f); border-radius: 8px; transition: .15s; cursor: pointer; }
+  .rc .sw .tr:before { content: ""; position: absolute; width: 12px; height: 12px; left: 2px; top: 2px; background: var(--secondary-text-color, #9fb0c0); border-radius: 50%; transition: .15s; }
+  .rc .sw input:checked + .tr { background: var(--primary-color, #1f6feb); }
+  .rc .sw input:checked + .tr:before { transform: translateX(14px); background: #fff; }
+  .rc tr.detail td { background: var(--primary-background-color, #10161d) !important; padding: 10px 14px; }
+  .rc tr.detail h4 { color: var(--secondary-text-color, #8fa0b0); font-size: 11px; text-transform: uppercase; margin: 8px 0 4px; }
+  .rc .fbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+  .rc .fbar input { width: 220px; }
+  .rc .fbar .count { color: var(--secondary-text-color, #7d8b99); font-size: 12px; margin-left: auto; }
+  .rc .kv { color: var(--secondary-text-color, #9fb0c0); font-size: 12px; margin: 1px 0; }
+  .rc .ov-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); }
+  .rc .ov-card { border: 1px solid var(--divider-color, #4a505c); border-radius: 8px; padding: 10px; }
+  .rc .ov-card .ov-hd { display: flex; gap: 6px; align-items: center; font-weight: 600; margin-bottom: 6px; flex-wrap: wrap; }
+  .rc .ov-card .ov-hd .nm { flex: 1; min-width: 100px; }
+`;
+
+const TABS = [
+  ["overview", "總覽"],
+  ["rules", "規則鏈"],
+  ["thresholds", "門檻值"],
+  ["records", "紀錄"],
+  ["about", "說明"],
+];
+
+export class UninusGreenhouseRuleEngineCard extends HTMLElement {
+  constructor() {
+    super();
+    this._config = normalizeCardConfig({});
+    this._hass = null;
+    this._entries = null;
+    this._staged = { groups: [], thresholds: [] };
+    this._deletedGroups = [];
+    this._actuation = false;
+    this._semantics = "";
+    this._dirty = false;
+    this._tab = "overview";
+    this._openRule = null;
+    this._dragFrom = null;
+    this._dragOver = null;
+    this._dragGroup = null;
+    this._testHits = null;
+    this._hitIds = null;
+    this._q = "";
+    this._fstate = "all";
+    this._records = [];
+    this._recFilter = "all";
+    this._faultEntities = {};
+    this._ioOpen = false;
+    this._ioImport = null;
+    this._refocus = null; // "q" | "sq"
+    this._errors = [];
+    this._notice = "";
+    this._loading = true;
+    this._sensorQuery = "";
+    this._tplKey = TEMPLATES[0].key;
+    this._m8 = null;
+    const root = this.attachShadow({ mode: "open" });
+    root.innerHTML = `<style>${STYLES}</style><div class="rc" part="card"></div>`;
+    this._el = root.querySelector(".rc");
+  }
+
+  setConfig(config) {
+    this._config = normalizeCardConfig(config);
+    this._render();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (this._entries === null) this._loadEntries();
+  }
+
+  getCardSize() {
+    return 8;
+  }
+  // NO getConfigElement: management-style card configures on-card (entry
+  // picker in the header) — an unregistered editor element stalls the
+  // picker's add flow (family pitfall).
+  static getStubConfig() {
+    return getStubCardConfig();
+  }
+
+  connectedCallback() {
+    this._render();
+  }
+
+  // ---------------------------------------------------------------- loading
+  async _loadEntries() {
+    if (!this._hass) return;
+    try {
+      const entries = await this._hass.callApi("get", "config/config_entries/entry");
+      this._entries = entries
+        .filter((e) => e.domain === DOM)
+        .map((e) => ({ entry_id: e.entry_id, title: e.title }));
+    } catch (e) {
+      this._entries = [];
+    }
+    this._render();
+    this._loadState();
+  }
+
+  get _entryId() {
+    if (this._config.entry_id) return this._config.entry_id;
+    // Default to the first entry so a multi-entry dashboard is never in a
+    // dead "nothing selected" state; the picker can still switch.
+    if (this._entries && this._entries.length) return this._entries[0].entry_id;
+    return "";
+  }
+
+  async _loadState() {
+    const entryId = this._entryId;
+    if (!entryId || !this._hass) {
+      this._loading = false;
+      this._render();
+      return;
+    }
+    this._loading = true;
+    this._render();
+    try {
+      const [gl, recRes, regRes] = await Promise.all([
+        this._hass.connection.sendMessagePromise({ type: D + "groups_list", entry_id: entryId }),
+        this._hass.connection
+          .sendMessagePromise({ type: D + "records_list", entry_id: entryId, limit: 100 })
+          .catch(() => ({ records: [] })),
+        this._hass.connection
+          .sendMessagePromise({ type: "config/entity_registry/list" })
+          .catch(() => []),
+      ]);
+      this._records = recRes.records || [];
+      this._staged = {
+        groups: (gl.groups || []).map(groupFromWs),
+        thresholds: (gl.thresholds || []).map(thresholdFromWs),
+      };
+      this._deletedGroups = [];
+      this._actuation = !!gl.actuation_enabled;
+      this._semantics = gl.semantics || "";
+      // Fault sensors: registry unique_id "{entry_id}_fault_{group_id}".
+      const regList = Array.isArray(regRes) ? regRes : (regRes && regRes.data) || [];
+      this._faultEntities = {};
+      for (const e of regList) {
+        if (e.config_entry_id !== entryId || e.platform !== DOM) continue;
+        const m = String(e.unique_id || "").match(/_fault_(.+)$/);
+        if (m) this._faultEntities[m[1]] = e.entity_id;
+      }
+      this._dirty = false;
+      this._testHits = null;
+      this._hitIds = null;
+      this._errors = [];
+      this._notice = "";
+    } catch (e) {
+      this._notice = "載入失敗：" + (e && e.message ? e.message : String(e));
+    }
+    this._loading = false;
+    this._render();
+  }
+
+  _markDirty() {
+    this._dirty = true;
+    this._render();
+  }
+
+  // ---------------------------------------------------------------- actions
+  async _save() {
+    const entryId = this._entryId;
+    if (!entryId || !this._hass) return;
+    const errors = validateStaged(this._staged);
+    if (errors.length) {
+      this._errors = errors;
+      this._notice = "";
+      this._render();
+      return;
+    }
+    try {
+      await this._hass.connection.sendMessagePromise({
+        type: D + "thresholds_save",
+        entry_id: entryId,
+        thresholds: this._staged.thresholds.map(thresholdToSave),
+      });
+      for (const gid of this._deletedGroups) {
+        await this._hass.connection.sendMessagePromise({
+          type: D + "group_delete", entry_id: entryId, group_id: gid,
+        });
+      }
+      for (const g of this._staged.groups) {
+        await this._hass.connection.sendMessagePromise({
+          type: D + "group_save", entry_id: entryId, group: groupToSave(g),
+        });
+      }
+      this._errors = [];
+      this._deletedGroups = [];
+    } catch (e) {
+      const msg = (e && e.message) || String(e);
+      if (e && e.code === "claim_conflict") {
+        const parsed = parseClaimConflict(msg);
+        this._notice = parsed.entity
+          ? `儲存失敗——驅動目標衝突：${parsed.entity}（${parsed.groups.join("／")}）。一個目標只能有一個群組。`
+          : "儲存失敗：" + msg;
+      } else {
+        this._notice = "儲存失敗：" + msg;
+      }
+      this._render();
+      return;
+    }
+    await this._loadState();
+    this._notice = "已儲存。";
+    this._render();
+  }
+
+  async _dryRun(gi) {
+    const entryId = this._entryId;
+    const group = this._staged.groups[gi];
+    if (!entryId || !this._hass || !group) return;
+    try {
+      const res = await this._hass.connection.sendMessagePromise({
+        type: D + "rules_test",
+        entry_id: entryId,
+        rules: (group.rules || []).map(ruleToSave),
+      });
+      this._testHits = res.hits || [];
+      this._hitIds = new Set(
+        this._testHits.filter((h) => h.matched).map((h) => h.rule_id));
+      const would = this._testHits.filter((h) => h.would_execute).length;
+      this._notice =
+        `Dry-run（${group.name || "群組"}）：${this._testHits.filter((h) => h.matched).length} 條命中、` +
+        `${would} 條會執行（dry-run 永不驅動）`;
+    } catch (e) {
+      this._notice = "Dry-run 失敗：" + ((e && e.message) || String(e));
+    }
+    this._render();
+  }
+
+  async _toggleActuation() {
+    const entryId = this._entryId;
+    if (!entryId || !this._hass) return;
+    const target = !this._actuation;
+    try {
+      // Options flow: creation body is {handler: <entry_id>} (HA quirk) and
+      // progress posts to options/flow/{flow_id}; existing options merge in
+      // (config_entries/get may omit them — the flow schema defaults hold).
+      const flow = await this._hass.callApi(
+        "post", "config/config_entries/options/flow", { handler: entryId });
+      await this._hass.callApi(
+        "post", "config/config_entries/options/flow/" + flow.flow_id,
+        { actuation_enabled: target });
+      this._notice = target
+        ? "驅動開關已開啟（控制軌可驅動；研判軌本來就會記錄）。"
+        : "驅動開關已關閉（回到純判斷模式）。";
+    } catch (e) {
+      this._notice = "開關切換失敗：" + ((e && e.message) || String(e));
+    }
+    this._loadState();
+  }
+
+  // Adopted (rollup-causal) threshold: value writes go through the rc
+  // number entity itself — the engine refuses direct writes (options stay
+  // the single source, server-side clamp).
+  async _saveAdoptedValue(i, value) {
+    const t = this._staged.thresholds[i];
+    if (!t || !t.entity_id || !this._hass) return;
+    let v = Number(value);
+    if (Number.isNaN(v)) return;
+    if (t.min != null && t.max != null) v = Math.max(t.min, Math.min(t.max, v));
+    try {
+      await this._hass.callApi("post", "services/number/set_value", {
+        entity_id: t.entity_id, value: v,
+      });
+      this._notice = `收編門檻已更新：${t.name} = ${v}${t.unit || ""}（透過其 number entity）`;
+    } catch (e) {
+      this._notice = "收編門檻寫入失敗：" + ((e && e.message) || String(e));
+    }
+    this._loadState();
+  }
+
+  async _m8Scan() {
+    const entryId = this._entryId;
+    if (!entryId || !this._hass) return;
+    try {
+      const res = await this._hass.connection.sendMessagePromise({
+        type: D + "m8_scan", entry_id: entryId,
+      });
+      this._m8 = res.candidates || res || [];
+      if (!Array.isArray(this._m8)) this._m8 = [];
+    } catch (e) {
+      this._notice = "M8 掃描失敗：" + ((e && e.message) || String(e));
+      this._m8 = [];
+    }
+    this._render();
+  }
+
+  async _m8Import(rcEntryId) {
+    const entryId = this._entryId;
+    if (!entryId || !this._hass) return;
+    try {
+      const res = await this._hass.connection.sendMessagePromise({
+        type: D + "m8_import", entry_id: entryId, rc_entry_id: rcEntryId,
+      });
+      this._m8 = null;
+      await this._loadState();
+      this._notice = `已匯入 M8：${res.rules} 條規則（群組「${res.group_id}」）——引擎為驅動權威。`;
+    } catch (e) {
+      const msg = (e && e.message) || String(e);
+      this._notice = e && e.code === "claim_conflict"
+        ? "M8 匯入失敗——驅動目標與現有群組衝突。"
+        : "M8 匯入失敗：" + msg;
+    }
+    this._render();
+  }
+
+  // -------------------------------------------------------------------- drag
+  _onDragStart(gi, index, ev) {
+    this._dragGroup = gi;
+    this._dragFrom = index;
+    if (ev.dataTransfer) ev.dataTransfer.effectAllowed = "move";
+  }
+  _onDragOver(gi, index, ev) {
+    ev.preventDefault();
+    if (this._dragGroup === gi) this._dragOver = index;
+    this._render();
+  }
+  _onDrop(gi, index, ev) {
+    ev.preventDefault();
+    if (this._dragGroup === gi && this._dragFrom != null && this._dragFrom !== index) {
+      const g = this._staged.groups[gi];
+      g.rules = moveItem(g.rules, this._dragFrom, index);
+      this._markDirty();
+    }
+    this._dragFrom = null;
+    this._dragOver = null;
+    this._dragGroup = null;
+  }
+
+  // ------------------------------------------------------------------ render
+  _render() {
+    if (!this._el) return;
+    if (this._loading) {
+      this._el.innerHTML = `<div class="rc"><h2>溫室規則引擎</h2><div class="muted">載入中…</div></div>`;
+      return;
+    }
+    const entries = this._entries || [];
+    if (!entries.length) {
+      this._el.innerHTML = `<div class="rc"><h2>溫室規則引擎</h2><div class="muted">找不到 integration config entry——請先新增「UNiNUS Greenhouse Rule Engine」整合。</div></div>`;
+      return;
+    }
+    const entryId = this._entryId;
+    const parts = [];
+    parts.push(`<div class="hd">`);
+    parts.push(`<h2>溫室規則引擎</h2>`);
+    if (entries.length > 1 || !this._config.entry_id) {
+      parts.push(
+        `<select data-act="pick-entry">` +
+          entries
+            .map(
+              (e) =>
+                `<option value="${esc(e.entry_id)}"${e.entry_id === entryId ? " selected" : ""}>${esc(e.title)}</option>`
+            )
+            .join("") +
+          `</select>`
+      );
+    }
+    parts.push(
+      `<span class="chip ${this._actuation ? "on" : "ok"}">D5：${this._actuation ? "驅動中" : "純判斷"}</span>`,
+      `<span style="flex:1"></span>`,
+      `<button data-act="toggle-d5" class="${this._actuation ? "warn" : "sec"}">${this._actuation ? "關閉驅動" : "開啟驅動"}</button>`,
+      `<button data-act="io-toggle" class="btn sec">匯出／匯入</button>`,
+      `<button data-act="reload" class="btn sec">重新載入</button>`,
+      `<button data-act="save" class="btn">${this._dirty ? "儲存 ●" : "儲存"}</button>`,
+      `</div>`
+    );
+    if (this._notice) parts.push(`<div class="err">${esc(this._notice)}</div>`);
+    (this._errors || []).forEach((e) => parts.push(`<div class="err">${esc(e)}</div>`));
+    if (this._ioOpen) parts.push(this._renderIoPanel());
+    parts.push(`<div class="tabs">`);
+    TABS.forEach(([key, label]) => {
+      parts.push(
+        `<button data-act="tab" data-tab="${key}" class="${this._tab === key ? "on" : ""}">${label}</button>`
+      );
+    });
+    parts.push(`</div>`);
+    if (this._tab === "overview") parts.push(this._renderOverview());
+    else if (this._tab === "rules") parts.push(this._renderRulesTab());
+    else if (this._tab === "thresholds") parts.push(this._renderThresholdsTab());
+    else if (this._tab === "records") parts.push(this._renderRecordsTab());
+    else parts.push(this._renderAboutTab());
+    this._el.innerHTML = parts.join("");
+    this._bind();
+    if (this._refocus) {
+      const sel = this._refocus === "q" ? '[data-act="q"]' : '[data-act="sq"]';
+      const n = this._el.querySelector(sel);
+      if (n) {
+        n.focus();
+        n.setSelectionRange(n.value.length, n.value.length);
+      }
+      this._refocus = null;
+    }
+  }
+
+  _fmtFired(ts) {
+    if (!ts) return "—";
+    const d = new Date(ts * 1000);
+    const p = (n) => String(n).padStart(2, "0");
+    return `${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+
+  _fmtClock(ts) {
+    if (!ts) return "—";
+    const d = new Date(ts * 1000);
+    const p = (n) => String(n).padStart(2, "0");
+    return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  }
+
+  _fmtStamp() {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}`;
+  }
+
+  _tgtText(t) {
+    if (!t) return "?";
+    if (t.source === "threshold") return `門檻值 ${t.threshold_id || "?"}`;
+    if (t.source === "entity") return String(t.entity || "?");
+    return String(t.value === "" || t.value == null ? "?" : t.value);
+  }
+
+  _condTokens(r) {
+    const node = (r.conditions) || { children: [] };
+    const parts = (node.children || []).map((c) => {
+      if (c.kind === "band") {
+        return `<span class="cond"><span>${esc(c.sensor)}</span> <span class="and">${esc(BAND_ZONE_LABELS[c.zone] || c.zone || "")}</span> <span class="thr">${esc(this._tgtText(c.low))}～${esc(this._tgtText(c.high))}</span></span>`;
+      }
+      if (c.kind === "state") {
+        return `<span class="cond"><span>${esc(c.sensor)}</span> <span class="op">${c.op === "ne" ? "≠" : "="}</span> <span class="thr">${esc(c.value)}</span></span>`;
+      }
+      return `<span class="cond"><span>${esc(c.sensor)}</span> <span class="op">${esc(c.op)}</span> <span class="thr">${esc(this._tgtText(c.target))}</span></span>`;
+    });
+    return parts.join(` <span class="and">${node.logic === "any" ? "OR" : "AND"}</span> `);
+  }
+
+  _badgeClass(kind) {
+    if (["cover_open", "device_turn_on", "shared_demand_on"].includes(kind)) return "open";
+    if (["cover_close", "device_turn_off", "shared_demand_off"].includes(kind)) return "close";
+    if (["cover_stop", "device_toggle"].includes(kind)) return "stop";
+    return "svc";
+  }
+
+  _actBadges(r) {
+    const acts = r.actions || [];
+    if (!acts.length) return `<span class="audit">—</span>`;
+    return acts
+      .map((a) => {
+        const lbl = BADGE_SHORT[a.kind] || a.kind;
+        const detail = a.target || a.service || a.event_type || "";
+        const recOnly =
+          ACTUATION_KINDS.includes(a.kind) && !this._actuation
+            ? `<span class="audit">僅記錄</span>`
+            : `<span class="audit">${esc(detail)}</span>`;
+        return `<span class="badge ${this._badgeClass(a.kind)}">${esc(lbl)}</span>${recOnly}`;
+      })
+      .join(" ");
+  }
+
+  // ------------------------------------------------------------------ 總覽
+  _renderOverview() {
+    let html = `<div class="fbar">
+      <span class="muted">查詢：這個 entity 影響哪些群組</span>
+      <input data-act="sq" value="${esc(this._sensorQuery)}" list="ec-entities" placeholder="sensor.…／any entity">
+      <span class="count">${this._staged.groups.length} 個群組</span>
+    </div>`;
+    if (this._sensorQuery.trim()) {
+      const hits = groupsReferencingSensor(this._staged.groups, this._sensorQuery);
+      html += hits.length
+        ? `<div class="row muted">影響：${hits.map((g) => esc(g.name || g.id)).join("、")}</div>`
+        : `<div class="row muted">沒有群組.reference ${esc(this._sensorQuery)}</div>`;
+    }
+    html += `<div class="ov-grid">`;
+    this._staged.groups.forEach((g, gi) => {
+      const matchedMap = g.matched || {};
+      const matched = Object.values(matchedMap).filter(Boolean).length;
+      const rt = g.runtime || {};
+      let lastFired = null;
+      let firedCount = 0;
+      for (const row of Object.values(rt)) {
+        if (row.last_fired && (!lastFired || row.last_fired > lastFired)) {
+          lastFired = row.last_fired;
+        }
+        firedCount += Number(row.fired_count) || 0;
+      }
+      const faultId = this._faultEntities[g.id];
+      const faultOn = faultId && this._hass &&
+        this._hass.states[faultId] && this._hass.states[faultId].state === "on";
+      html += `<div class="ov-card">
+        <div class="ov-hd">
+          <span class="nm">${esc(g.name || "（未命名）")}</span>
+          <label class="sw" title="啟用"><input type="checkbox" data-act="g-enabled" data-gi="${gi}"${g.enabled ? " checked" : ""}><span class="tr"></span></label>
+          <label class="sw" title="自動控制（auto_master）"><input type="checkbox" data-act="g-auto" data-gi="${gi}"${g.auto_master ? " checked" : ""}><span class="tr"></span></label>
+        </div>
+        <div class="kv">
+          ${g.enabled ? "" : `<span class="badge stop">已停用</span>`}
+          ${g.auto_master ? `<span class="badge lane-c">自動</span>` : `<span class="badge svc">手動（控制軌暫停）</span>`}
+          ${faultOn ? `<span class="badge cut">故障</span>` : `<span class="badge open">正常</span>`}
+        </div>
+        <div class="kv">即時命中 ${matched}／${(g.rules || []).length} 條規則</div>
+        <div class="kv">最近命中 ${this._fmtFired(lastFired)}・累計 ${firedCount} 次</div>
+        <div class="kv muted">${this._actuation ? "D5 開——控制軌可驅動" : "D5 關——只研判＋記錄"}</div>
+      </div>`;
+    });
+    html += `</div>`;
+    if (!this._staged.groups.length) {
+      html += `<div class="row muted" style="margin-top:8px">尚無群組——到「規則鏈」按「＋ 新增群組」或用範本開始。</div>`;
+    }
+    return html;
+  }
+
+  // ----------------------------------------------------------------- 規則鏈
+  _renderRulesTab() {
+    let html = `<div class="fbar">
+      <button data-act="add-group" class="btn">＋ 新增群組</button>
+      <span style="flex:1"></span>
+      <input data-act="q" value="${esc(this._q)}" placeholder="-filter：規則／感測器／動作…">
+      <select data-act="fstate">
+        <option value="all"${this._fstate === "all" ? " selected" : ""}>全部狀態</option>
+        <option value="on"${this._fstate === "on" ? " selected" : ""}>已啟用</option>
+        <option value="off"${this._fstate === "off" ? " selected" : ""}>已停用</option>
+      </select>
+    </div>`;
+    if (!this._staged.groups.length) {
+      html += `<div class="row muted">尚無群組——按「＋ 新增群組」開始，或到「說明」頁用範本一鍵產生。</div>`;
+      return html;
+    }
+    this._staged.groups.forEach((g, gi) => {
+      html += this._renderGroupSection(g, gi);
+    });
+    if (this._testHits && this._testHits.length) {
+      html += `<div class="sec"><h3>Dry-run 命中明細<span style="flex:1"></span><span class="muted">永不驅動——僅預覽</span></h3>`;
+      this._testHits.forEach((h) => {
+        html += `<div class="row">${esc(fmtHit(h))}</div>`;
+      });
+      html += `</div>`;
+    }
+    return html;
+  }
+
+  _renderGroupSection(g, gi) {
+    const q = this._q.trim().toLowerCase();
+    const list = (g.rules || []).filter((r) => {
+      if (this._fstate === "on" && !r.enabled) return false;
+      if (this._fstate === "off" && r.enabled) return false;
+      if (!q) return true;
+      const hay = [
+        g.name, r.name,
+        ...(r.conditions.children || []).map((c) =>
+          `${c.sensor || ""} ${c.op || ""} ${JSON.stringify(c.target || c.low || c.high || c.value || "")}`),
+        ...(r.actions || []).map((a) => `${a.kind} ${a.target} ${a.service} ${a.event_type}`),
+      ].join(" ").toLowerCase();
+      return hay.includes(q);
+    });
+    let html = `<div class="sec"><h3>
+      <input style="width:190px" data-act="g-name" data-gi="${gi}" value="${esc(g.name)}" placeholder="群組名稱">
+      <label class="ck" title="啟用群組"><input type="checkbox" data-act="g-enabled" data-gi="${gi}"${g.enabled ? " checked" : ""}>啟用</label>
+      <label class="ck" title="自動控制（manual＝控制軌暫停，研判軌仍記錄）"><input type="checkbox" data-act="g-auto" data-gi="${gi}"${g.auto_master ? " checked" : ""}>自動控制</label>
+      <span class="chip">${(g.rules || []).length} 條規則</span>
+      <span style="flex:1"></span>
+      <select data-act="g-tpl">${TEMPLATES.map((t) => `<option value="${t.key}"${this._tplKey === t.key ? " selected" : ""}>${esc(t.name)}</option>`).join("")}</select>
+      <button data-act="g-tpl-add" data-gi="${gi}" class="btn sec">插入範本</button>
+      <button data-act="dry-run" data-gi="${gi}" class="btn sec">Dry-run</button>
+      <button data-act="add-rule" data-gi="${gi}" class="btn">＋ 規則</button>
+      <button data-act="g-del" data-gi="${gi}" class="btn danger">刪除群組</button>
+    </h3>`;
+    html += `<table class="ft"><thead><tr><th>#</th><th></th><th></th><th>規則</th><th>條件</th><th>觸發</th><th>動作</th><th>最近命中</th><th>計數</th><th></th></tr></thead><tbody>`;
+    list.forEach((r) => {
+      const i = (g.rules || []).indexOf(r);
+      const open = this._openRule === r._seq;
+      const hit = this._hitIds && this._hitIds.has(r.id);
+      const rt = (g.runtime || {})[r.id] || {};
+      const trig = r.trigger === "edge"
+        ? `<span class="badge stop">${r.edge_direction === "falling" ? "↓下降" : "↑上升"}</span>`
+        : `<span class="audit">水位</span>`;
+      const dur = Number(r.duration_seconds) > 0
+        ? ` <span class="audit">持續${esc(r.duration_seconds)}s</span>` : "";
+      const mr = r.max_runtime_seconds
+        ? ` <span class="audit">極限${esc(r.max_runtime_seconds)}s</span>` : "";
+      html += `<tr class="${hit ? "tr-hit " : ""}${r.enabled ? "" : "tr-off"}" data-act="rule-head" data-gi="${gi}" data-i="${i}" draggable="true">
+        <td class="audit">${i + 1}</td>
+        <td class="grip">⠿</td>
+        <td><label class="sw"><input type="checkbox" data-act="row-on" data-gi="${gi}" data-i="${i}"${r.enabled ? " checked" : ""}><span class="tr"></span></label></td>
+        <td class="nm" data-act="row-open" data-gi="${gi}" data-i="${i}">${esc(r.name || "（未命名）")}</td>
+        <td>${this._condTokens(r) || `<span class="audit">—</span>`}</td>
+        <td>${trig}${dur}${mr} <span class="audit">${esc(r.cooldown)}s</span></td>
+        <td>${this._actBadges(r)}</td>
+        <td class="audit">${this._fmtFired(rt.last_fired)}</td>
+        <td class="audit">${rt.fired_count || 0}</td>
+        <td><button data-act="rule-del" data-gi="${gi}" data-i="${i}" class="btn danger">刪除</button></td>
+      </tr>`;
+      if (open) {
+        html += `<tr class="detail"><td colspan="10">${this._renderRuleEditor(g, gi, r, i)}</td></tr>`;
+      }
+    });
+    if (!list.length) {
+      html += `<tr><td colspan="10" class="muted" style="padding:10px">尚無符合的規則——按「＋ 規則」開始或調整篩選。</td></tr>`;
+    }
+    html += `</tbody></table></div>`;
+    return html;
+  }
+
+  _renderRuleEditor(g, gi, r, ri) {
+    const thOpts = thresholdSelectOptions(
+      this._staged.thresholds.filter((t) => !t.adopted));
+    let html = `<div class="sub">`;
+    // --- rule header fields
+    html += `<div class="row">
+      <input class="txt" data-act="r-name" data-gi="${gi}" data-i="${ri}" value="${esc(r.name)}" placeholder="規則名稱">
+      <label class="ck"><input type="checkbox" data-act="r-enabled" data-gi="${gi}" data-i="${ri}"${r.enabled ? " checked" : ""}>啟用</label>
+      <select data-act="r-trigger" data-gi="${gi}" data-i="${ri}">${TRIGGERS.map((t) => `<option value="${t}"${r.trigger === t ? " selected" : ""}>${esc(TRIGGER_LABELS[t] || t)}</option>`).join("")}</select>`;
+    if (r.trigger === "edge") {
+      html += `<select data-act="r-edge" data-gi="${gi}" data-i="${ri}">${EDGE_DIRECTIONS.map((d) => `<option value="${d}"${r.edge_direction === d ? " selected" : ""}>${d === "rising" ? "上升穿越" : "下降穿越"}</option>`).join("")}</select>`;
+    }
+    html += `<span class="muted">持續s</span><input class="num" type="number" min="0" data-act="r-duration" data-gi="${gi}" data-i="${ri}" value="${esc(r.duration_seconds)}" title="條件持續 N 秒才驅動（0＝立即）">
+      <span class="muted">cooldown</span><input class="num" type="number" min="0" data-act="r-cooldown" data-gi="${gi}" data-i="${ri}" value="${esc(r.cooldown)}" title="動作最小間隔（秒）">
+      <span class="muted">最大運轉s</span><input class="num" type="number" min="0" data-act="r-maxrt" data-gi="${gi}" data-i="${ri}" value="${r.max_runtime_seconds == null ? "" : esc(r.max_runtime_seconds)}" placeholder="無" title="目標持續運轉超過 N 秒且條件仍成立→截止（留空＝不追蹤）">
+      <select data-act="r-sourceloss" data-gi="${gi}" data-i="${ri}">${SOURCE_LOSS_POLICIES.map((p) => `<option value="${p}"${r.source_loss === p ? " selected" : ""}>來源失效：${esc(SOURCE_LOSS_LABELS[p] || p)}</option>`).join("")}</select>
+    </div>`;
+    // --- conditions
+    const node = r.conditions || { logic: "all", children: [] };
+    html += `<div class="row">
+      <h4 style="margin:0">條件</h4>
+      <select data-act="c-logic" data-gi="${gi}" data-i="${ri}">
+        <option value="all"${node.logic !== "any" ? " selected" : ""}>${esc(LOGIC_LABELS.all)}</option>
+        <option value="any"${node.logic === "any" ? " selected" : ""}>${esc(LOGIC_LABELS.any)}</option>
+      </select>
+      <span style="flex:1"></span>
+      <button data-act="c-add" data-kind="compare" data-gi="${gi}" data-i="${ri}" class="btn sec">＋比較</button>
+      <button data-act="c-add" data-kind="band" data-gi="${gi}" data-i="${ri}" class="btn sec">＋區間</button>
+      <button data-act="c-add" data-kind="state" data-gi="${gi}" data-i="${ri}" class="btn sec">＋狀態</button>
+    </div>`;
+    (node.children || []).forEach((c, j) => {
+      html += `<div class="row">
+        <select data-act="c-kind" data-gi="${gi}" data-i="${ri}" data-j="${j}">${CONDITION_KINDS.map((k) => `<option value="${k}"${c.kind === k ? " selected" : ""}>${esc(CONDITION_LABELS[k] || k)}</option>`).join("")}</select>
+        <span class="muted">感測器</span>
+        <input class="txt" data-act="c-sensor" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(c.sensor)}" list="ec-entities" placeholder="entity_id">`;
+      if (c.kind === "band") {
+        html += `<select data-act="c-zone" data-gi="${gi}" data-i="${ri}" data-j="${j}">${BAND_ZONES.map((z) => `<option value="${z}"${c.zone === z ? " selected" : ""}>${esc(BAND_ZONE_LABELS[z] || z)}</option>`).join("")}</select>`;
+        html += this._targetEditor("low", c.low, gi, ri, j, thOpts);
+        html += this._targetEditor("high", c.high, gi, ri, j, thOpts);
+      } else if (c.kind === "state") {
+        html += `<select data-act="c-op" data-gi="${gi}" data-i="${ri}" data-j="${j}">${STATE_OPS.map((o) => `<option value="${o}"${c.op === o ? " selected" : ""}>${o === "eq" ? "等於 =" : "不等於 ≠"}</option>`).join("")}</select>
+        <input class="txt" data-act="c-val" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(c.value)}" placeholder="狀態值（字串）">`;
+      } else {
+        html += `<select data-act="c-op" data-gi="${gi}" data-i="${ri}" data-j="${j}">${OPS.map((o) => `<option value="${o}"${c.op === o ? " selected" : ""}>${esc(OP_LABELS[o])}</option>`).join("")}</select>`;
+        html += this._targetEditor("target", c.target, gi, ri, j, thOpts);
+      }
+      html += `<button data-act="c-del" data-gi="${gi}" data-i="${ri}" data-j="${j}" class="btn danger">刪除</button></div>`;
+    });
+    // --- actions
+    html += `<div class="row"><h4 style="margin:0">動作序列（依序執行）</h4><span style="flex:1"></span>
+      <button data-act="a-add" data-gi="${gi}" data-i="${ri}" class="btn sec">＋ 動作</button></div>`;
+    (r.actions || []).forEach((a, j) => {
+      html += `<div class="row">
+        <span class="muted">#${j + 1}</span>
+        <select data-act="a-kind" data-gi="${gi}" data-i="${ri}" data-j="${j}">${ACTION_KINDS.map((k) => `<option value="${k}"${a.kind === k ? " selected" : ""}>${esc(ACTION_LABELS[k] || k)}</option>`).join("")}</select>`;
+      if (ACTUATION_KINDS.includes(a.kind)) {
+        html += `<input class="txt" data-act="a-target" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(a.target)}" list="ec-act" placeholder="目標 entity">`;
+        if (a.kind === "cover_set_position") {
+          html += `<span class="muted">位置</span><input class="num" type="number" min="0" max="100" data-act="a-pos" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc((a.data || {}).position ?? "")}">`;
+        }
+      } else if (a.kind === "service_call") {
+        html += `<input class="txt" data-act="a-service" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(a.service)}" placeholder="domain.name">`;
+      } else if (a.kind === "fire_event") {
+        html += `<input class="txt" data-act="a-event" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(a.event_type)}" placeholder="event_type">`;
+      }
+      html += `<span class="muted">延遲s</span><input class="num" type="number" min="0" step="any" data-act="a-delay" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(a.delay_after)}">
+        <select data-act="a-ofail" data-gi="${gi}" data-i="${ri}" data-j="${j}">${ON_FAILURE_MODES.map((m) => `<option value="${m}"${a.on_failure === m ? " selected" : ""}>${esc(ON_FAILURE_LABELS[m] || m)}</option>`).join("")}</select>
+        <button data-act="a-del" data-gi="${gi}" data-i="${ri}" data-j="${j}" class="btn danger">刪除</button>`;
+      if (a.kind === "service_call" || a.kind === "fire_event") {
+        html += `<div style="flex-basis:100%">
+          <span class="muted">資料（每行 key=value；可用佔位符 ${PLACEHOLDER_KEYS.map((k) => `{${k}}`).join(" ")}）</span>
+          <textarea class="txa" data-act="a-data" data-gi="${gi}" data-i="${ri}" data-j="${j}" placeholder="message={sensor} 現值 {value}">${esc(formatDataLines(a.data))}</textarea>
+        </div>`;
+      }
+      html += `</div>`;
+    });
+    if (!this._actuation) {
+      html += `<div class="row muted">D5 關閉時：驅動類動作只記錄不執行（研判類動作——服務／事件——仍會執行）。</div>`;
+    }
+    html += `</div>`;
+    return html;
+  }
+
+  _targetEditor(key, t, gi, ri, j, thOpts) {
+    const tgt = t || { source: "threshold", threshold_id: "", entity: "", value: "" };
+    let html = `<select data-act="c-src" data-t="${key}" data-gi="${gi}" data-i="${ri}" data-j="${j}">
+      <option value="threshold"${tgt.source === "threshold" ? " selected" : ""}>門檻值</option>
+      <option value="entity"${tgt.source === "entity" ? " selected" : ""}>外部 entity</option>
+      <option value="literal"${tgt.source === "literal" ? " selected" : ""}>固定值</option>
+    </select>`;
+    if (tgt.source === "threshold") {
+      html += `<select data-act="c-th" data-t="${key}" data-gi="${gi}" data-i="${ri}" data-j="${j}"><option value="">（選門檻值）</option>${thOpts
+        .map((o) => `<option value="${esc(o.value)}"${o.value === tgt.threshold_id ? " selected" : ""}>${esc(o.label)}</option>`)
+        .join("")}</select>`;
+    } else if (tgt.source === "entity") {
+      html += `<input class="txt" data-act="c-ent" data-t="${key}" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(tgt.entity)}" list="ec-entities" placeholder="entity_id">`;
+    } else {
+      html += `<input class="txt" data-act="c-val" data-t="${key}" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(tgt.value)}" placeholder="值（數字或字串）">`;
+    }
+    return html;
+  }
+
+  // ---------------------------------------------------------------- 門檻值
+  _renderThresholdsTab() {
+    const mine = this._staged.thresholds.filter((t) => !t.adopted);
+    const adopted = this._staged.thresholds.filter((t) => t.adopted);
+    let html = `<div class="sec"><h3>引擎門檻值（內列直接編輯）<span style="flex:1"></span>
+      <span class="muted">匯出＝產生 number entity（per-門檻 opt-in）</span>
+      <button data-act="add-threshold" class="btn">＋ 新增門檻值</button></h3>`;
+    html += `<table class="ft"><thead><tr><th>#</th><th>名稱</th><th>單位</th><th>值</th><th>最小</th><th>最大</th><th>Step</th><th>匯出</th><th>entity</th><th></th></tr></thead><tbody>`;
+    mine.forEach((t, i) => {
+      html += `<tr>
+        <td class="audit">${i + 1}</td>
+        <td><input style="width:140px" data-act="th-name" data-i="${i}" value="${esc(t.name)}" placeholder="名稱"></td>
+        <td><input style="width:58px" data-act="th-unit" data-i="${i}" value="${esc(t.unit)}" placeholder="單位"></td>
+        <td><input class="num" type="number" step="any" data-act="th-value" data-i="${i}" value="${esc(t.value)}"></td>
+        <td><input class="num" type="number" step="any" data-act="th-min" data-i="${i}" value="${esc(t.min)}"></td>
+        <td><input class="num" type="number" step="any" data-act="th-max" data-i="${i}" value="${esc(t.max)}"></td>
+        <td><input class="num" type="number" step="any" data-act="th-step" data-i="${i}" value="${esc(t.step)}"></td>
+        <td><label class="sw"><input type="checkbox" data-act="th-export" data-i="${i}"${t.exported ? " checked" : ""}><span class="tr"></span></label></td>
+        <td class="audit">${esc(t.entity_id || (t.exported ? "（儲存後產生）" : "—"))}</td>
+        <td><button data-act="th-del" data-i="${i}" class="btn danger">刪除</button></td>
+      </tr>`;
+    });
+    if (!mine.length) {
+      html += `<tr><td colspan="10" class="muted" style="padding:10px">尚無引擎門檻值——按「＋ 新增門檻值」開始。</td></tr>`;
+    }
+    html += `</tbody></table></div>`;
+    if (adopted.length) {
+      html += `<div class="sec"><h3>收編門檻值（rollup-causal）<span style="flex:1"></span>
+        <span class="muted">值透過其自身的 number entity 寫入（服務端 clamp、options 為單一來源）</span></h3>`;
+      html += `<table class="ft"><thead><tr><th>#</th><th>名稱</th><th>單位</th><th>值</th><th>範圍</th><th>number entity</th></tr></thead><tbody>`;
+      adopted.forEach((t) => {
+        const i = this._staged.thresholds.indexOf(t);
+        const range = t.min != null && t.max != null ? `${t.min}～${t.max}` : "—";
+        html += `<tr>
+          <td class="audit">${i + 1}</td>
+          <td>${esc(t.name)}</td>
+          <td class="audit">${esc(t.unit || "")}</td>
+          <td><input class="num" type="number" step="any" data-act="ad-value" data-i="${i}" value="${esc(t.value)}" ${t.entity_id ? "" : "disabled"}></td>
+          <td class="audit">${esc(range)}</td>
+          <td class="audit">${esc(t.entity_id || "—")}</td>
+        </tr>`;
+      });
+      html += `</tbody></table></div>`;
+    }
+    return html;
+  }
+
+  // ------------------------------------------------------------------ 紀錄
+  _renderRecordsTab() {
+    const flt = this._recFilter;
+    const all = this._records || [];
+    const list = all.filter((r) => {
+      if (flt === "hits") return !r.cooldown_skipped && !isCutoffRecord(r);
+      if (flt === "cooldown") return !!r.cooldown_skipped;
+      if (flt === "cutoff") return isCutoffRecord(r);
+      if (flt === "actions") return (r.actions || []).length > 0;
+      return true;
+    });
+    let html = `<div class="fbar">
+      <button data-act="rec-filter" data-f="all" class="btn ${flt === "all" ? "" : "sec"}">全部</button>
+      <button data-act="rec-filter" data-f="hits" class="btn ${flt === "hits" ? "" : "sec"}">命中</button>
+      <button data-act="rec-filter" data-f="cooldown" class="btn ${flt === "cooldown" ? "" : "sec"}">cooldown 抑制</button>
+      <button data-act="rec-filter" data-f="cutoff" class="btn ${flt === "cutoff" ? "" : "sec"}">截止</button>
+      <button data-act="rec-filter" data-f="actions" class="btn ${flt === "actions" ? "" : "sec"}">動作</button>
+      <span class="count">${list.length} / ${all.length} 筆</span>
+      <button data-act="rec-refresh" class="btn sec">重新整理</button>
+    </div>`;
+    html += `<table class="ft"><thead><tr><th>#</th><th>時間</th><th>群組／規則</th><th>研判</th><th>條件快照</th><th>動作（派工結果）</th></tr></thead><tbody>`;
+    list.forEach((r, i) => {
+      const conds = (r.conditions || []).map((c) => `<div class="kv">${esc(fmtSnapshot(c))}</div>`).join("");
+      const isCut = isCutoffRecord(r);
+      const badge = isCut
+        ? `<span class="badge cut">截止</span>`
+        : r.cooldown_skipped
+          ? `<span class="badge stop">cooldown 跳過</span>`
+          : `<span class="badge open">命中</span>`;
+      const lane = `<span class="badge ${r.lane === "control" ? "lane-c" : "lane-j"}">${r.lane === "control" ? "控制" : "研判"}</span>` +
+        (r.edge ? `<span class="badge svc">邊緣</span>` : "");
+      const cutLine = isCut ? `<div class="kv" style="color:#ff9d9d">${esc(fmtCutoff(r.cutoff))}</div>` : "";
+      const acts = (r.actions || []).length
+        ? r.actions.map((a) => `<div class="kv">${esc(fmtActionStatus(a))}</div>`).join("")
+        : r.cooldown_skipped
+          ? `<span class="audit">—（cooldown 抑制）</span>`
+          : `<span class="audit">—</span>`;
+      html += `<tr class="${isCut ? "tr-cut" : ""}">
+        <td class="audit">${i + 1}</td>
+        <td class="audit">${this._fmtClock(r.ts)}</td>
+        <td class="nm">${esc(r.group || "")}／${esc(r.rule || r.rule_id)}</td>
+        <td>${badge} ${lane}</td>
+        <td>${conds || cutLine || `<span class="audit">—</span>`}</td>
+        <td>${acts}${cutLine}</td>
+      </tr>`;
+    });
+    if (!list.length) {
+      html += `<tr><td colspan="6" class="muted" style="padding:10px">尚無紀錄——命中（含 cooldown 抑制與截止）會進入環形緩衝。</td></tr>`;
+    }
+    html += `</tbody></table>`;
+    return html;
+  }
+
+  // ------------------------------------------------------------------ 說明
+  _renderAboutTab() {
+    const refs = this._referencedSensors();
+    let html = `<div class="sec"><h3>範本（一鍵產生規則骨架）</h3>`;
+    html += `<div class="row">`;
+    TEMPLATES.forEach((t) => {
+      html += `<button data-act="tpl-add" data-key="${t.key}" class="btn sec" title="${esc(t.description)}">${esc(t.name)}</button>`;
+    });
+    html += `</div><div class="row muted">`;
+    TEMPLATES.forEach((t) => {
+      html += `<span style="margin-right:14px"><b>${esc(t.name)}</b>：${esc(t.description)}</span>`;
+    });
+    html += `</div></div>`;
+    html += `<div class="sec"><h3>M8（rollup-causal）bridge</h3><div class="row">
+      <button data-act="m8-scan" class="btn sec">掃描 rollup-causal entries</button>
+      <span class="muted">安裝後 M8 規則預設已自動匯入為群組；此處可手動重新匯入（就地更新）。</span>
+    </div>`;
+    if (this._m8) {
+      if (!this._m8.length) {
+        html += `<div class="row muted">沒有候選 entry。</div>`;
+      }
+      this._m8.forEach((c) => {
+        html += `<div class="row"><span>${esc(c.title || c.entry_id)}</span><span class="audit">${c.rule_count} 條規則</span><span style="flex:1"></span><button data-act="m8-import" data-rc="${esc(c.entry_id)}" class="btn sec">匯入</button></div>`;
+      });
+    }
+    html += `</div>`;
+    html += `<div class="sec"><h3>說明</h3><div class="doc"><ul>
+      <li><strong>雙軌語義</strong>：控制軌（含驅動類動作）＝first-match 有序鏈——每群組每輪只有一條勝出，其餘標記為遮蔽；研判軌（無驅動類動作）＝evaluate-all，全部命中都記錄＋發事件。</li>
+      <li><strong>D5 驅動開關</strong>（entry 級，預設關）：關＝只研判＋記錄，驅動類動作顯示「僅記錄」；研判類動作（服務／事件）不受 D5 閘控。</li>
+      <li><strong>群組自動控制</strong>（auto_master，決策6）：手動＝控制軌暫停（研判軌仍記錄）；模式切換永不立即驅動——下次評估才接手。整合同時投射每群組一個 switch entity（同一條語義、兩個表面）。</li>
+      <li><strong>episode 锁存</strong>：水位規則每個符合 episode 只 fire 一次，停止符合才 re-arm；邊緣規則每次穿越只 fire 一次。</li>
+      <li><strong>持續時間／cooldown</strong>：條件持續 N 秒才驅動；cooldown＝動作最小間隔（預設 ${DEFAULT_COOLDOWN}s）。</li>
+      <li><strong>最大運轉截止</strong>：引擎自己開始的運轉超過上限且條件仍成立→自動反向/停止＋截止記錄＋事件（絕不二次觸發）。</li>
+      <li><strong>回授驗證</strong>：驅動後等待目標回報預期狀態（15s 窗口）；未確認只記錄「回授未確認」——絕不聲稱已停止。</li>
+      <li><strong>獨佔</strong>：一個驅動目標只能被一個群組聲明——儲存時擋下衝突（claim_conflict）。</li>
+      <li><strong>門檻值</strong>：三種來源（內部門檻值／外部 entity／固定值）；匯出＝per-門檻 opt-in，產生 number entity；收編（rollup-causal）門檻唯讀、值走其自身 entity。</li>
+      <li><strong>動作資料佔位符</strong>：${PLACEHOLDER_KEYS.map((k) => `{${k}}`).join(" ")}——service_call／fire_event 的 data 模板，派工時自命中快照取值。</li>
+      <li><strong>稽核</strong>：每次命中（含 cooldown 抑制與截止）進環形緩衝＋事件；記錄顯示派工結果（已執行／失敗／跳過）與回授狀態。</li>
+      <li><strong>規則引用感測器</strong>：${refs.length ? esc(refs.join("、")) : "（尚無）"}</li>
+      <li><strong>儲存</strong>＝thresholds_save＋group_delete＋group_save 整份原子寫；存檔不觸發動作（避免 surprise-fire）；Dry-run 永不驅動。</li>
+    </ul></div></div>`;
+    return html;
+  }
+
+  _referencedSensors() {
+    const s = new Set();
+    const walk = (node) => {
+      if (!node) return;
+      if (Array.isArray(node.children)) {
+        node.children.forEach(walk);
+        return;
+      }
+      if (node.sensor) s.add(node.sensor);
+      const targets = node.kind === "band" ? [node.low, node.high]
+        : node.kind === "compare" ? [node.target] : [];
+      for (const t of targets) if (t && t.entity) s.add(t.entity);
+    };
+    this._staged.groups.forEach((g) =>
+      (g.rules || []).forEach((r) => walk(r.conditions)));
+    return [...s].sort();
+  }
+
+  // ------------------------------------------------------------- 匯出／匯入
+  _renderIoPanel() {
+    let html = `<div class="sec"><h3>匯出／匯入<span style="flex:1"></span><button data-act="io-close" class="btn sec">關閉</button></h3>`;
+    html += `<div class="row">
+      <span style="flex:1"></span>
+      <button data-act="io-export" class="btn">匯出 JSON</button>
+    </div>`;
+    html += `<div class="row">
+      <button data-act="io-pick" class="btn sec">選擇匯入檔案…</button>
+      <input type="file" accept=".json,application/json" style="display:none" data-act="io-file">
+      <span class="muted">匯入＝整份替換（replace-only）；伺服器端先驗證格式／版本／獨佔，再原子替換。</span>
+    </div>`;
+    const imp = this._ioImport;
+    if (imp) {
+      html += `<div class="row muted">預覽：${imp.groups} 群組・${imp.rules} 規則・${imp.thresholds} 門檻值（來源：${esc(imp.source || "?")}）</div>`;
+      (imp.warnings || []).forEach((w) => (html += `<div class="err">警告：${esc(w)}</div>`));
+      html += `<div class="row"><button data-act="io-import" class="btn">確認匯入（替換）</button><button data-act="io-cancel" class="btn sec">取消</button></div>`;
+    }
+    html += `</div>`;
+    return html;
+  }
+
+  async _exportBundle() {
+    const entryId = this._entryId;
+    if (!entryId || !this._hass) return;
+    try {
+      const bundle = await this._hass.connection.sendMessagePromise({
+        type: D + "engine_export", entry_id: entryId,
+      });
+      const title = (this._entries || []).find((e) => e.entry_id === entryId);
+      const name = `${(title && title.title) || "entry"}_engine_${this._fmtStamp()}.json`;
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      this._notice = `已匯出 ${name}（${(bundle.groups || []).length} 群組・${(bundle.thresholds || []).length} 門檻值）。`;
+    } catch (e) {
+      this._notice = "匯出失敗：" + ((e && e.message) || String(e));
+    }
+    this._render();
+  }
+
+  _readImportFile(node) {
+    const file = node.files && node.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const bundle = JSON.parse(String(reader.result));
+        if (!bundle || !Array.isArray(bundle.groups) || !Array.isArray(bundle.thresholds)) {
+          this._ioImport = {
+            groups: 0, rules: 0, thresholds: 0,
+            warnings: ["檔案缺少 groups／thresholds 陣列——非本產品 envelope。"],
+          };
+        } else {
+          const thIds = new Set(
+            bundle.thresholds.map((t) => t && t.id).filter(Boolean));
+          const warnings = [];
+          const states = (this._hass && this._hass.states) || {};
+          const unknown = new Set();
+          const dangling = new Set();
+          let ruleCount = 0;
+          const walk = (n) => {
+            if (!n) return;
+            if (Array.isArray(n.children)) { n.children.forEach(walk); return; }
+            if (n.sensor && !states[n.sensor]) unknown.add(n.sensor);
+            const targets = n.kind === "band" ? [n.low, n.high]
+              : n.kind === "compare" ? [n.target] : [];
+            for (const t of targets || []) {
+              if (t && t.entity && !states[t.entity]) unknown.add(t.entity);
+              if (t && t.threshold_id && !thIds.has(t.threshold_id)) dangling.add(t.threshold_id);
+            }
+          };
+          for (const g of bundle.groups) {
+            for (const r of g.rules || []) {
+              ruleCount += 1;
+              walk(r.conditions);
+            }
+          }
+          if (unknown.size) warnings.push("感測器／entity 不存在於本 instance：" + [...unknown].join("、"));
+          if (dangling.size) warnings.push("門檻引用懸空：" + [...dangling].join("、"));
+          this._ioImport = {
+            bundle, groups: bundle.groups.length, rules: ruleCount,
+            thresholds: bundle.thresholds.length,
+            source: bundle.source_entry || file.name, warnings,
+          };
+        }
+      } catch (e) {
+        this._ioImport = {
+          groups: 0, rules: 0, thresholds: 0,
+          warnings: ["JSON 解析失敗：" + ((e && e.message) || String(e))],
+        };
+      }
+      this._render();
+    };
+    reader.readAsText(file);
+  }
+
+  async _importBundle() {
+    const imp = this._ioImport;
+    const entryId = this._entryId;
+    if (!imp || !imp.bundle || !entryId || !this._hass) return;
+    try {
+      await this._hass.connection.sendMessagePromise({
+        type: D + "engine_import", entry_id: entryId, payload: imp.bundle,
+      });
+      this._ioImport = null;
+      this._ioOpen = false;
+      await this._loadState();
+      this._notice = `已匯入：${imp.groups} 群組・${imp.thresholds} 門檻值（整份替換）。`;
+    } catch (e) {
+      const msg = (e && e.message) || String(e);
+      this._notice = e && e.code === "claim_conflict"
+        ? "匯入失敗——envelope 內有跨群組驅動目標衝突。"
+        : "匯入失敗：" + msg;
+    }
+    this._render();
+  }
+
+  // -------------------------------------------------------------------- bind
+  _bind() {
+    const root = this.shadowRoot;
+    const G = (node) => this._staged.groups[Number(node.getAttribute("data-gi") || -1)];
+    const R = (node) => { const g = G(node); return g ? g.rules[Number(node.getAttribute("data-i") || -1)] : null; };
+    root.querySelectorAll("[data-act]").forEach((node) => {
+      const act = node.getAttribute("data-act");
+      const noRerenderInput = () => {
+        this._dirty = true;
+        const sv = this._el.querySelector('[data-act="save"]');
+        if (sv) sv.textContent = "儲存 ●";
+      };
+      switch (act) {
+        case "tab":
+          node.addEventListener("click", () => {
+            this._tab = node.getAttribute("data-tab") || "overview";
+            this._render();
+          });
+          break;
+        case "pick-entry":
+          node.addEventListener("change", () => {
+            this._config = {...this._config, entry_id: node.value};
+            this._dispatchConfig();
+            this._loadState();
+          });
+          break;
+        case "toggle-d5":
+          node.addEventListener("click", () => this._toggleActuation());
+          break;
+        case "reload":
+          node.addEventListener("click", () => this._loadEntries());
+          break;
+        case "save":
+          node.addEventListener("click", () => this._save());
+          break;
+        case "add-group":
+          node.addEventListener("click", () => {
+            const g = emptyGroup();
+            g.name = "新群組";
+            this._staged.groups = this._staged.groups.concat([g]);
+            this._tab = "rules";
+            this._markDirty();
+          });
+          break;
+        case "g-name":
+          node.addEventListener("input", () => { G(node).name = node.value; noRerenderInput(); });
+          break;
+        case "g-enabled":
+          node.addEventListener("change", () => { G(node).enabled = node.checked; this._markDirty(); });
+          break;
+        case "g-auto":
+          node.addEventListener("change", () => { G(node).auto_master = node.checked; this._markDirty(); });
+          break;
+        case "g-del":
+          node.addEventListener("click", () => {
+            const g = G(node);
+            if (!g) return;
+            if (g.id) this._deletedGroups.push(g.id);
+            this._staged.groups = this._staged.groups.filter((x) => x !== g);
+            this._markDirty();
+          });
+          break;
+        case "g-tpl":
+          node.addEventListener("change", () => { this._tplKey = node.value; });
+          break;
+        case "g-tpl-add": {
+          node.addEventListener("click", () => {
+            const g = G(node);
+            const tpl = templateToGroup(this._tplKey);
+            if (!g || !tpl) return;
+            tpl.rules.forEach((r) => g.rules.push(r));
+            this._notice = `已插入範本「${tpl.name}」的 ${tpl.rules.length} 條規則——填好感測器／門檻／目標後儲存。`;
+            this._markDirty();
+          });
+          break;
+        }
+        case "add-rule":
+          node.addEventListener("click", () => {
+            const g = G(node);
+            if (!g) return;
+            const r = emptyRule();
+            r._open = true;
+            this._openRule = r._seq;
+            g.rules.push(r);
+            this._markDirty();
+          });
+          break;
+        case "row-open":
+          node.addEventListener("click", () => {
+            const r = R(node);
+            this._openRule = this._openRule === r._seq ? null : r._seq;
+            this._render();
+          });
+          break;
+        case "row-on":
+          node.addEventListener("change", () => { R(node).enabled = node.checked; this._markDirty(); });
+          break;
+        case "rule-del":
+          node.addEventListener("click", () => {
+            const g = G(node);
+            const r = R(node);
+            if (!g || !r) return;
+            g.rules = g.rules.filter((x) => x !== r);
+            if (this._openRule === r._seq) this._openRule = null;
+            this._markDirty();
+          });
+          break;
+        case "rule-head": {
+          const gi = Number(node.getAttribute("data-gi") || -1);
+          const i = Number(node.getAttribute("data-i") || -1);
+          node.addEventListener("dragstart", (ev) => this._onDragStart(gi, i, ev));
+          node.addEventListener("dragover", (ev) => this._onDragOver(gi, i, ev));
+          node.addEventListener("dragleave", () => { this._dragOver = null; });
+          node.addEventListener("drop", (ev) => this._onDrop(gi, i, ev));
+          node.addEventListener("dragend", () => {
+            this._dragFrom = null; this._dragOver = null; this._dragGroup = null;
+          });
+          break;
+        }
+        case "dry-run":
+          node.addEventListener("click", () => this._dryRun(Number(node.getAttribute("data-gi"))));
+          break;
+        case "q":
+          node.addEventListener("input", () => {
+            this._q = node.value;
+            this._refocus = "q";
+            this._render();
+          });
+          break;
+        case "fstate":
+          node.addEventListener("change", () => { this._fstate = node.value; this._render(); });
+          break;
+        case "sq":
+          node.addEventListener("input", () => {
+            this._sensorQuery = node.value;
+            this._refocus = "sq";
+            this._render();
+          });
+          break;
+        // --- rule editor fields
+        case "r-name":
+          node.addEventListener("input", () => { R(node).name = node.value; noRerenderInput(); });
+          break;
+        case "r-enabled":
+          node.addEventListener("change", () => { R(node).enabled = node.checked; this._markDirty(); });
+          break;
+        case "r-trigger":
+          node.addEventListener("change", () => {
+            const r = R(node);
+            r.trigger = node.value;
+            if (node.value !== "edge") r.edge_direction = "";
+            this._markDirty();
+          });
+          break;
+        case "r-edge":
+          node.addEventListener("change", () => { R(node).edge_direction = node.value; this._markDirty(); });
+          break;
+        case "r-duration":
+          node.addEventListener("input", () => { R(node).duration_seconds = node.value; noRerenderInput(); });
+          break;
+        case "r-cooldown":
+          node.addEventListener("input", () => { R(node).cooldown = node.value; noRerenderInput(); });
+          break;
+        case "r-maxrt":
+          node.addEventListener("input", () => {
+            R(node).max_runtime_seconds = node.value === "" ? null : Number(node.value);
+            noRerenderInput();
+          });
+          break;
+        case "r-sourceloss":
+          node.addEventListener("change", () => { R(node).source_loss = node.value; this._markDirty(); });
+          break;
+        case "c-logic":
+          node.addEventListener("change", () => {
+            const r = R(node);
+            r.conditions.logic = node.value;
+            this._markDirty();
+          });
+          break;
+        case "c-add": {
+          node.addEventListener("click", () => {
+            const r = R(node);
+            const kind = node.getAttribute("data-kind") || "compare";
+            const fresh = kind === "band" ? emptyBandCondition()
+              : kind === "state" ? emptyStateCondition() : emptyCondition();
+            r.conditions.children.push(fresh);
+            this._markDirty();
+          });
+          break;
+        }
+        case "c-kind":
+          node.addEventListener("change", () => {
+            const r = R(node);
+            const j = Number(node.getAttribute("data-j"));
+            const kind = node.value;
+            const old = r.conditions.children[j];
+            const fresh = kind === "band" ? emptyBandCondition()
+              : kind === "state" ? emptyStateCondition() : emptyCondition();
+            fresh.sensor = old.sensor || "";
+            fresh._seq = old._seq;
+            r.conditions.children[j] = fresh;
+            this._markDirty();
+          });
+          break;
+        case "c-sensor":
+          node.addEventListener("input", () => {
+            const r = R(node);
+            r.conditions.children[Number(node.getAttribute("data-j"))].sensor = node.value;
+            noRerenderInput();
+          });
+          break;
+        case "c-op":
+          node.addEventListener("change", () => {
+            const r = R(node);
+            r.conditions.children[Number(node.getAttribute("data-j"))].op = node.value;
+            this._markDirty();
+          });
+          break;
+        case "c-zone":
+          node.addEventListener("change", () => {
+            const r = R(node);
+            r.conditions.children[Number(node.getAttribute("data-j"))].zone = node.value;
+            this._markDirty();
+          });
+          break;
+        case "c-src": {
+          node.addEventListener("change", () => {
+            const r = R(node);
+            const j = Number(node.getAttribute("data-j"));
+            const key = node.getAttribute("data-t") || "target";
+            const c = r.conditions.children[j];
+            const fresh = { source: node.value, threshold_id: "", entity: "", value: "" };
+            if (key === "low") c.low = fresh;
+            else if (key === "high") c.high = fresh;
+            else c.target = fresh;
+            this._markDirty();
+          });
+          break;
+        }
+        case "c-th":
+          node.addEventListener("change", () => {
+            const r = R(node);
+            const j = Number(node.getAttribute("data-j"));
+            const key = node.getAttribute("data-t") || "target";
+            const c = r.conditions.children[j];
+            const slot = key === "low" ? "low" : key === "high" ? "high" : "target";
+            c[slot].threshold_id = node.value;
+            this._markDirty();
+          });
+          break;
+        case "c-ent":
+          node.addEventListener("input", () => {
+            const r = R(node);
+            const j = Number(node.getAttribute("data-j"));
+            const key = node.getAttribute("data-t") || "target";
+            const c = r.conditions.children[j];
+            const slot = key === "low" ? "low" : key === "high" ? "high" : "target";
+            c[slot].entity = node.value;
+            noRerenderInput();
+          });
+          break;
+        case "c-val":
+          node.addEventListener("input", () => {
+            const r = R(node);
+            const j = Number(node.getAttribute("data-j"));
+            const key = node.getAttribute("data-t");
+            if (key) {
+              const c = r.conditions.children[j];
+              const slot = key === "low" ? "low" : key === "high" ? "high" : "target";
+              c[slot].value = node.value;
+            } else {
+              r.conditions.children[j].value = node.value;
+            }
+            noRerenderInput();
+          });
+          break;
+        case "c-del":
+          node.addEventListener("click", () => {
+            const r = R(node);
+            const j = Number(node.getAttribute("data-j"));
+            r.conditions.children = r.conditions.children.filter((_, k) => k !== j);
+            this._markDirty();
+          });
+          break;
+        // --- action fields
+        case "a-add":
+          node.addEventListener("click", () => {
+            R(node).actions.push(emptyAction());
+            this._markDirty();
+          });
+          break;
+        case "a-del":
+          node.addEventListener("click", () => {
+            const r = R(node);
+            const j = Number(node.getAttribute("data-j"));
+            r.actions = r.actions.filter((_, k) => k !== j);
+            this._markDirty();
+          });
+          break;
+        case "a-kind":
+          node.addEventListener("change", () => {
+            const r = R(node);
+            r.actions[Number(node.getAttribute("data-j"))].kind = node.value;
+            this._markDirty();
+          });
+          break;
+        case "a-target":
+          node.addEventListener("input", () => {
+            R(node).actions[Number(node.getAttribute("data-j"))].target = node.value;
+            noRerenderInput();
+          });
+          break;
+        case "a-service":
+          node.addEventListener("input", () => {
+            R(node).actions[Number(node.getAttribute("data-j"))].service = node.value;
+            noRerenderInput();
+          });
+          break;
+        case "a-event":
+          node.addEventListener("input", () => {
+            R(node).actions[Number(node.getAttribute("data-j"))].event_type = node.value;
+            noRerenderInput();
+          });
+          break;
+        case "a-pos":
+          node.addEventListener("input", () => {
+            const a = R(node).actions[Number(node.getAttribute("data-j"))];
+            a.data = {...(a.data || {}), position: node.value === "" ? "" : Number(node.value)};
+            noRerenderInput();
+          });
+          break;
+        case "a-delay":
+          node.addEventListener("input", () => {
+            R(node).actions[Number(node.getAttribute("data-j"))].delay_after = node.value;
+            noRerenderInput();
+          });
+          break;
+        case "a-ofail":
+          node.addEventListener("change", () => {
+            R(node).actions[Number(node.getAttribute("data-j"))].on_failure = node.value;
+            this._markDirty();
+          });
+          break;
+        case "a-data":
+          node.addEventListener("input", () => {
+            R(node).actions[Number(node.getAttribute("data-j"))].data = parseDataLines(node.value);
+            noRerenderInput();
+          });
+          break;
+        // --- thresholds
+        case "add-threshold":
+          node.addEventListener("click", () => {
+            this._staged.thresholds = this._staged.thresholds.concat([emptyThreshold()]);
+            this._markDirty();
+          });
+          break;
+        case "th-del": {
+          node.addEventListener("click", () => {
+            // indexes on the row are positions in the FILTERED (non-adopted)
+            // list — map back to the staged array.
+            const t = this._staged.thresholds.filter((x) => !x.adopted)[Number(node.getAttribute("data-i"))];
+            this._staged.thresholds = this._staged.thresholds.filter((x) => x !== t);
+            this._markDirty();
+          });
+          break;
+        }
+        case "th-name": case "th-unit": case "th-value":
+        case "th-min": case "th-max": case "th-step": {
+          const key = {"th-name": "name", "th-unit": "unit", "th-value": "value", "th-min": "min", "th-max": "max", "th-step": "step"}[act];
+          node.addEventListener("input", () => {
+            const t = this._staged.thresholds.filter((x) => !x.adopted)[Number(node.getAttribute("data-i"))];
+            if (t) t[key] = node.value;
+            noRerenderInput();
+          });
+          break;
+        }
+        case "th-export":
+          node.addEventListener("change", () => {
+            const t = this._staged.thresholds.filter((x) => !x.adopted)[Number(node.getAttribute("data-i"))];
+            if (t) t.exported = node.checked;
+            this._markDirty();
+          });
+          break;
+        case "ad-value":
+          node.addEventListener("change", () =>
+            this._saveAdoptedValue(Number(node.getAttribute("data-i")), node.value));
+          break;
+        // --- records
+        case "rec-filter":
+          node.addEventListener("click", () => {
+            this._recFilter = node.getAttribute("data-f") || "all";
+            this._render();
+          });
+          break;
+        case "rec-refresh":
+          node.addEventListener("click", () => this._loadState());
+          break;
+        // --- io
+        case "io-toggle":
+          node.addEventListener("click", () => {
+            this._ioOpen = !this._ioOpen;
+            this._ioImport = null;
+            this._render();
+          });
+          break;
+        case "io-close":
+          node.addEventListener("click", () => {
+            this._ioOpen = false;
+            this._ioImport = null;
+            this._render();
+          });
+          break;
+        case "io-export":
+          node.addEventListener("click", () => this._exportBundle());
+          break;
+        case "io-pick":
+          node.addEventListener("click", () => {
+            const f = this._el.querySelector('[data-act="io-file"]');
+            if (f) f.click();
+          });
+          break;
+        case "io-file":
+          node.addEventListener("change", () => this._readImportFile(node));
+          break;
+        case "io-import":
+          node.addEventListener("click", () => this._importBundle());
+          break;
+        case "io-cancel":
+          node.addEventListener("click", () => { this._ioImport = null; this._render(); });
+          break;
+        // --- about / templates / m8
+        case "tpl-add":
+          node.addEventListener("click", () => {
+            const g = templateToGroup(node.getAttribute("data-key"));
+            if (!g) return;
+            this._staged.groups = this._staged.groups.concat([g]);
+            this._tab = "rules";
+            this._notice = `已新增範本群組「${g.name}」——填好感測器／門檻／目標後儲存。`;
+            this._markDirty();
+          });
+          break;
+        case "m8-scan":
+          node.addEventListener("click", () => this._m8Scan());
+          break;
+        case "m8-import":
+          node.addEventListener("click", () => this._m8Import(node.getAttribute("data-rc")));
+          break;
+        default:
+          break;
+      }
+    });
+    // datalists: all entities (sensors/targets) + actuation targets
+    if (this._hass && !root.querySelector("datalist#ec-entities")) {
+      const states = Object.values(this._hass.states || {});
+      const all = states.map((s) => s.entity_id).sort();
+      const act = states
+        .map((s) => s.entity_id)
+        .filter((id) => /^(cover|switch|input_boolean|fan|light)\./.test(id))
+        .sort();
+      const dl = document.createElement("datalist");
+      dl.id = "ec-entities";
+      dl.innerHTML = all.map((id) => `<option value="${esc(id)}">`).join("");
+      root.appendChild(dl);
+      const dl2 = document.createElement("datalist");
+      dl2.id = "ec-act";
+      dl2.innerHTML = act.map((id) => `<option value="${esc(id)}">`).join("");
+      root.appendChild(dl2);
+    }
+  }
+
+  _dispatchConfig() {
+    this.dispatchEvent(
+      new CustomEvent("config-changed", {
+        detail: { config: this._config },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+}
