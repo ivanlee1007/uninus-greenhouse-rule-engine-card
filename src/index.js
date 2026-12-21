@@ -24,6 +24,6 @@ if (!window.customCards.some((c) => c.type === typeStr)) {
     type: typeStr,
     name: "UNiNUS Greenhouse Rule Engine",
     description:
-      "溫室規則引擎管理卡片：群組、規則鏈、門檻值、紀錄、dry-run、匯出／匯入",
+      "溫室規則引擎管理卡片：群組、規則鏈、門檻值、共用需求、紀錄、dry-run、匯出／匯入",
   });
 }

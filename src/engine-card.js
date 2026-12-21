@@ -179,6 +179,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._q = "";
     this._fstate = "all";
     this._records = [];
+    this._demands = [];
     this._recFilter = "all";
     this._faultEntities = {};
     this._ioOpen = false;
@@ -252,7 +253,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._loading = true;
     this._render();
     try {
-      const [gl, recRes, regRes] = await Promise.all([
+      const [gl, recRes, regRes, demRes] = await Promise.all([
         this._hass.connection.sendMessagePromise({ type: D + "groups_list", entry_id: entryId }),
         this._hass.connection
           .sendMessagePromise({ type: D + "records_list", entry_id: entryId, limit: 100 })
@@ -260,8 +261,12 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         this._hass.connection
           .sendMessagePromise({ type: "config/entity_registry/list" })
           .catch(() => []),
+        this._hass.connection
+          .sendMessagePromise({ type: D + "demands_list", entry_id: entryId })
+          .catch(() => ({ demands: [] })),
       ]);
       this._records = recRes.records || [];
+      this._demands = demRes.demands || [];
       this._staged = {
         groups: (gl.groups || []).map(groupFromWs),
         thresholds: (gl.thresholds || []).map(thresholdFromWs),
@@ -384,6 +389,37 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       this._notice = "開關切換失敗：" + ((e && e.message) || String(e));
     }
     this._loadState();
+  }
+
+  // Demand arm/disarm (M2-E): the WS ack is a REQUEST receipt (queued) —
+  // the flip runs in the executor's serialized task, so the demand slice is
+  // refreshed after a short settle. A full _loadState would drop staged
+  // edits, so only demands_list is re-fetched here.
+  async _demandRearm(target, armed) {
+    const entryId = this._entryId;
+    if (!entryId || !this._hass || !target) return;
+    try {
+      await this._hass.connection.sendMessagePromise({
+        type: D + "demand_rearm", entry_id: entryId, target, armed,
+      });
+    } catch (e) {
+      this._notice = "武裝／解除武裝失敗：" + ((e && e.message) || String(e));
+      this._render();
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 600));
+    try {
+      const d = await this._hass.connection.sendMessagePromise({
+        type: D + "demands_list", entry_id: entryId,
+      });
+      this._demands = d.demands || [];
+    } catch (e) {
+      this._notice = "刷新失敗：" + ((e && e.message) || String(e));
+    }
+    this._notice = armed
+      ? `共用需求 ${target} 已武裝——聚合恢復（成員持守時重新宣告 ON）。`
+      : `共用需求 ${target} 已解除武裝——執行恰好結束一次、不會自動重新啟用。`;
+    this._render();
   }
 
   // Adopted (rollup-causal) threshold: value writes go through the rc
@@ -639,9 +675,44 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       </div>`;
     });
     html += `</div>`;
+    if (this._demands.length) html += this._renderDemands();
     if (!this._staged.groups.length) {
       html += `<div class="row muted" style="margin-top:8px">尚無群組——到「規則鏈」按「＋ 新增群組」或用範本開始。</div>`;
     }
+    return html;
+  }
+
+  // Shared-demand surface (M2-E aggregate): live OR-aggregate per demanded
+  // target + explicit arm/disarm. A fresh demand starts DISARMED by design
+  // (aggregation never auto-enables), so the arm button is the operator's
+  // resume surface. Direct mutation — not staged config.
+  _renderDemands() {
+    let html = `<div class="sec" style="margin-top:10px"><h3>共用需求<span style="flex:1"></span><span class="muted">OR 聚合——武裝／解除武裝為明示操作（新需求預設未武裝）</span></h3>`;
+    html += `<table class="ft"><thead><tr><th>目標</th><th>成員（持守）</th><th>聚合</th><th>武裝</th><th>閘門</th><th>操作</th></tr></thead><tbody>`;
+    this._demands.forEach((d) => {
+      const members = (d.members || [])
+        .map((m) => {
+          const nm = m.rule || m.rule_id || "?";
+          return `<span class="badge ${m.matched ? "open" : "svc"}" title="${esc(nm)}">${esc(nm)}${m.matched ? "持守" : "釋放"}</span>`;
+        })
+        .join(" ") || `<span class="muted">無</span>`;
+      const agg = d.demand_on
+        ? `<span class="badge open">ON</span>`
+        : `<span class="badge svc">OFF</span>`;
+      const armTitle = d.suppressed_reported
+        ? ` title="抑制已回報（未武裝期間曾有成員持守）"` : "";
+      const arm = d.armed
+        ? `<span class="badge lane-j"${armTitle}>已武裝</span>`
+        : `<span class="badge stop"${armTitle}>未武裝</span>`;
+      const gate = d.gated
+        ? `<span class="badge cut" title="D5 關、群組停用或手動——聚合凍結">閘門</span>`
+        : `<span class="muted">開啟</span>`;
+      const btn = d.armed
+        ? `<button data-act="demand-disarm" data-target="${esc(d.target)}" class="btn danger">解除武裝</button>`
+        : `<button data-act="demand-arm" data-target="${esc(d.target)}" class="btn">武裝</button>`;
+      html += `<tr><td class="audit">${esc(d.target)}</td><td>${members}</td><td>${agg}</td><td>${arm}</td><td>${gate}</td><td>${btn}</td></tr>`;
+    });
+    html += `</tbody></table></div>`;
     return html;
   }
 
@@ -1199,6 +1270,12 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           });
           break;
         }
+        case "demand-arm":
+          node.addEventListener("click", () => this._demandRearm(node.getAttribute("data-target"), true));
+          break;
+        case "demand-disarm":
+          node.addEventListener("click", () => this._demandRearm(node.getAttribute("data-target"), false));
+          break;
         case "add-rule":
           node.addEventListener("click", () => {
             const g = G(node);

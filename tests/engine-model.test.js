@@ -11,6 +11,7 @@ import {
   groupToSave, ruleToSave, actionToSave, thresholdToSave, condToSave,
   groupFromWs, thresholdFromWs, thresholdSelectOptions, validateStaged,
   fmtHit, fmtActionStatus, isCutoffRecord, fmtCutoff, fmtSnapshot,
+  fmtDemand, demandMemberText,
   templateSkeleton, templateToGroup, groupsReferencingSensor,
   parseDataLines, formatDataLines, parseClaimConflict,
 } from "../src/engine-model.js";
@@ -421,4 +422,32 @@ test("parseClaimConflict: entity + named groups", () => {
   assert.equal(none.entity, "");
   assert.deepEqual(none.groups, []);
   assert.equal(none.raw, "something else");
+});
+
+
+test("fmtDemand: aggregate + member chips", () => {
+  const s = fmtDemand({
+    target: "input_boolean.test_toggle", demand_on: true, armed: true,
+    gated: false, suppressed_reported: false,
+    members: [{ rule: "tank-a-alarm", matched: true }, { rule: "tank-b-alarm", matched: false }],
+  });
+  assert.ok(s.includes("input_boolean.test_toggle"));
+  assert.ok(s.includes("ON"));
+  assert.ok(s.includes("已武裝"));
+  assert.ok(s.includes("tank-a-alarm[持守]"));
+  assert.ok(s.includes("tank-b-alarm[釋放]"));
+});
+
+test("fmtDemand: unarmed + gated + suppressed + empty members", () => {
+  const s = fmtDemand({
+    target: "switch.pump", demand_on: false, armed: false,
+    gated: true, suppressed_reported: true, members: [],
+  });
+  assert.ok(s.includes("OFF"));
+  assert.ok(s.includes("未武裝"));
+  assert.ok(s.includes("閘門凍結"));
+  assert.ok(s.includes("抑制已回報"));
+  assert.ok(s.includes("（無成員）"));
+  assert.equal(demandMemberText({ rule_id: "abc", matched: true }), "abc[持守]");
+  assert.equal(demandMemberText(null), "?[釋放]");
 });

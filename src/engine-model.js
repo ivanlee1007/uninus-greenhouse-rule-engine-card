@@ -709,6 +709,24 @@ export function fmtSnapshot(c) {
   return `${c.sensor || "?"} ${c.op} ${targetText(c)}（現值 ${c.current ?? "unknown"}）${mark}`;
 }
 
+// ---------------------------------------------------------- demand surface
+
+// Shared-demand aggregate member chip text (demands_list payload rows).
+export function demandMemberText(m) {
+  const name = (m && (m.rule || m.rule_id)) || "?";
+  return `${name}[${m && m.matched ? "持守" : "釋放"}]`;
+}
+
+// One-line summary of a shared-demand aggregate (diagnostics / tests).
+export function fmtDemand(d) {
+  const state = d && d.demand_on ? "ON" : "OFF";
+  const armed = d && d.armed ? "已武裝" : "未武裝";
+  const gate = d && d.gated ? "閘門凍結" : "閘門開啟";
+  const supp = d && d.suppressed_reported ? "（抑制已回報）" : "";
+  const members = ((d && d.members) || []).map(demandMemberText).join("、") || "（無成員）";
+  return `${(d && d.target) || "?"}：${state}・${armed}・${gate}${supp}・成員：${members}`;
+}
+
 // ---------------------------------------------------------------- templates
 
 // The four verified templates (plan §6): each returns a GROUP skeleton the
