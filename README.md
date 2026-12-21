@@ -1,5 +1,7 @@
 # UNiNUS Greenhouse Rule Engine Card
 
+![預覽](assets/preview.png)
+
 UNiNUS 溫室規則引擎（`uninus_greenhouse_rule_engine`）的 Lovelace 管理卡片：
 群組、規則鏈、門檻值、紀錄、dry-run、匯出／匯入——沿用家族已驗證的
 design-A 密集表格語言，零運行時依賴（esbuild 打包）。
