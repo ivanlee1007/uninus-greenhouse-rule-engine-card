@@ -7,7 +7,7 @@ import {
   CARD_TYPE, WS_PREFIX, TEMPLATES,
   normalizeCardConfig, getStubCardConfig,
   emptyGroup, emptyRule, emptyCondition, emptyBandCondition,
-  emptyStateCondition, emptyAction, emptyThreshold, emptyTarget, moveItem,
+  emptyStateCondition, emptyAction, emptyThreshold, emptyTarget, moveItem, moveRuleAcrossGroups,
   groupToSave, ruleToSave, actionToSave, thresholdToSave, condToSave,
   groupFromWs, ruleFromWs, thresholdFromWs, thresholdSelectOptions, validateStaged,
   validateStagedDetailed, summarizeValidation, entityCandidates,
@@ -127,6 +127,31 @@ test("moveItem: semantics + bounds (original untouched)", () => {
   assert.deepEqual(moveItem(list, 1, 1), list);
   assert.deepEqual(moveItem(list, 9, 0), list);
   assert.deepEqual(moveItem(list, 0, -1), list);
+});
+
+test("moveRuleAcrossGroups: reparents verbatim, clamps, guards no-ops", () => {
+  const mk = () => [
+    {id: "g1", name: "A", rules: [{id: "r1"}, {id: "r2"}, {id: "r3"}]},
+    {id: "g2", name: "B", rules: [{id: "r4"}]},
+  ];
+  const groups = mk();
+  const out = moveRuleAcrossGroups(groups, 0, 1, 1, 0);
+  assert.ok(out);
+  assert.equal(out[0].rules.map((r) => r.id).join(), "r1,r3");
+  assert.equal(out[1].rules.map((r) => r.id).join(), "r2,r4");
+  assert.equal(out[1].rules[0], groups[0].rules[1]); // verbatim object move
+  // append: toIndex clamped to target length
+  const app = moveRuleAcrossGroups(groups, 1, 0, 0, 99);
+  assert.equal(app[0].rules.length, 4);
+  assert.equal(app[0].rules[3].id, "r4");
+  // no-ops / invalid
+  assert.equal(moveRuleAcrossGroups(groups, 0, 0, 0, 0), null); // same group
+  assert.equal(moveRuleAcrossGroups(groups, 0, 9, 1, 0), null); // source out of range
+  assert.equal(moveRuleAcrossGroups(groups, 0, 0, 7, 0), null); // missing target
+  // originals untouched (pure)
+  assert.equal(groups[0].rules.length, 3);
+  assert.equal(groups[1].rules.length, 1);
+  assert.equal(groups[0].rules[1].id, "r2");
 });
 
 test("condToSave: three target sources", () => {

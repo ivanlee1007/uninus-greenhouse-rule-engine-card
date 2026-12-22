@@ -254,6 +254,30 @@ export function moveItem(list, from, to) {
   return out;
 }
 
+/** v0.14.0: re-parent one rule from one group to another (cross-group
+ *  drag). Returns a NEW groups array, or null for a no-op / invalid move
+ *  (same group — callers reorder within a group via moveItem — missing
+ *  group, or out-of-range source index). The rule object moves verbatim:
+ *  its id (episode and fire-history identity) is kept, and toIndex is
+ *  clamped to the target's length (pass length to append). */
+export function moveRuleAcrossGroups(groups, fromGi, fromIndex, toGi, toIndex) {
+  if (fromGi === toGi) return null;
+  const from = groups[fromGi];
+  const to = groups[toGi];
+  if (!from || !to) return null;
+  const fromRules = from.rules || [];
+  if (fromIndex < 0 || fromIndex >= fromRules.length) return null;
+  const toRules = (to.rules || []).slice();
+  const at = Math.max(0, Math.min(toIndex, toRules.length));
+  const nextFrom = fromRules.slice();
+  const [rule] = nextFrom.splice(fromIndex, 1);
+  toRules.splice(at, 0, rule);
+  const out = groups.slice();
+  out[fromGi] = Object.assign({}, from, {rules: nextFrom});
+  out[toGi] = Object.assign({}, to, {rules: toRules});
+  return out;
+}
+
 // ------------------------------------------------------------- save mapping
 
 function coerceValue(raw) {

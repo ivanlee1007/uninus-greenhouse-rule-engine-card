@@ -50,6 +50,7 @@ import {
   groupsReferencingSensor,
   isCutoffRecord,
   moveItem,
+  moveRuleAcrossGroups,
   normalizeCardConfig,
   parseClaimConflict,
   parseDataLines,
@@ -179,6 +180,7 @@ const STYLES = `
     .ep-selmark { width: 18px; flex: none; text-align: center; font-weight: 700; color: var(--primary-color, #03a9f4); }
     .ep-manual-in { flex: 1; min-width: 120px; border: 1px solid rgba(127,127,127,.4); border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 12px; padding: 3px 8px; }
     tr.drag-over > td { box-shadow: inset 0 2px 0 0 var(--primary-color, #03a9f4); }
+    h3.ghead-over { outline: 2px dashed var(--primary-color, #03a9f4); outline-offset: -2px; border-radius: 6px; }
   .ep-list { overflow-y: auto; max-height: 330px; }
   .ep-gh { position: sticky; top: 0; background: var(--secondary-background-color, #262b33);
     color: var(--secondary-text-color, #9fb0c0); font-size: 11px; padding: 3px 12px; letter-spacing: .5px;
@@ -302,6 +304,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._dragFrom = null;
     this._dragOver = null;
     this._dragGroup = null;
+    this._dragOverGroup = null; // v0.14.0: cross-group drag indicator target
     this._testHits = null;
     this._hitIds = null;
     this._q = "";
@@ -802,26 +805,55 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
   }
   _onDragOver(gi, index, ev) {
     ev.preventDefault();
-    if (this._dragGroup !== gi) return;
-    if (this._dragOver === index) return;
+    if (this._dragOverGroup === gi && this._dragOver === index) return;
+    this._dragOverGroup = gi;
     this._dragOver = index;
     // In-place indicator ONLY — a full _render() here destroys the node being
     // dragged and Chrome cancels the drag (drop never fires; user report
-    // v0.5.1). The indicator class is cleared on drop/dragend.
-    this._el.querySelectorAll(`[data-act="rule-head"][data-gi="${gi}"]`).forEach((tr) => {
-      tr.classList.toggle("drag-over", Number(tr.getAttribute("data-i")) === index);
+    // v0.5.1). The indicator class is cleared on drop/dragend. v0.14.0: the
+    // indicator works across groups too — toggle the exact target row and
+    // clear every other row's class.
+    this._el.querySelectorAll('[data-act="rule-head"]').forEach((tr) => {
+      tr.classList.toggle("drag-over",
+        Number(tr.getAttribute("data-gi")) === gi && Number(tr.getAttribute("data-i")) === index);
     });
   }
   _onDrop(gi, index, ev) {
     ev.preventDefault();
-    if (this._dragGroup === gi && this._dragFrom != null && this._dragFrom !== index) {
-      const g = this._staged.groups[gi];
-      g.rules = moveItem(g.rules, this._dragFrom, index);
-      this._markDirty();
+    const fromGi = this._dragGroup;
+    const from = this._dragFrom;
+    if (fromGi != null && from != null) {
+      if (fromGi === gi) {
+        if (from !== index) {
+          const g = this._staged.groups[gi];
+          g.rules = moveItem(g.rules, from, index);
+          this._markDirty();
+        }
+      } else {
+        // v0.14.0 cross-group move: re-parent the rule into the target
+        // group — it inherits that group's 自動控制／啟用 scope (group-level
+        // settings). The rule object moves verbatim: its id (episode and
+        // fire-history identity) is kept. _markDirty re-renders, so the row
+        // lands visually right away.
+        const groups = moveRuleAcrossGroups(this._staged.groups, fromGi, from, gi, index);
+        if (groups) {
+          this._staged.groups = groups;
+          const target = groups[gi];
+          this._notice = `已將規則移至「${target.name || "未命名"}」群組（沿用該群組的自動控制設定）。`;
+          this._markDirty();
+        }
+      }
     }
+    this._resetDrag();
+  }
+
+  _resetDrag() {
     this._dragFrom = null;
     this._dragOver = null;
     this._dragGroup = null;
+    this._dragOverGroup = null;
+    this._el.querySelectorAll(".drag-over").forEach((tr) => tr.classList.remove("drag-over"));
+    this._el.querySelectorAll(".ghead-over").forEach((tr) => tr.classList.remove("ghead-over"));
   }
 
   // ------------------------------------------------------------------ render
@@ -1237,7 +1269,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       ].join(" ").toLowerCase();
       return hay.includes(q);
     });
-    let html = `<div class="sec"><h3>
+    let html = `<div class="sec"><h3 data-act="g-head" data-gi="${gi}">
       <input style="width:190px" data-act="g-name" data-gi="${gi}" value="${esc(g.name)}" placeholder="群組名稱">
       <label class="ck" title="啟用群組"><input type="checkbox" data-act="g-enabled" data-gi="${gi}"${g.enabled ? " checked" : ""}>啟用</label>
       <label class="ck" title="自動控制（manual＝控制軌暫停，研判軌仍記錄）"><input type="checkbox" data-act="g-auto" data-gi="${gi}"${g.auto_master ? " checked" : ""}>自動控制</label>
@@ -2600,9 +2632,45 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           node.addEventListener("dragover", (ev) => this._onDragOver(gi, i, ev));
           node.addEventListener("dragleave", () => { this._dragOver = null; });
           node.addEventListener("drop", (ev) => this._onDrop(gi, i, ev));
-          node.addEventListener("dragend", () => {
-            this._dragFrom = null; this._dragOver = null; this._dragGroup = null;
-            this._el.querySelectorAll(".drag-over").forEach((tr) => tr.classList.remove("drag-over"));
+          node.addEventListener("dragend", () => this._resetDrag());
+          break;
+        }
+        case "g-head": {
+          // v0.14.0: the group header is a drop target that appends the
+          // dragged rule to the END of this group — the only way into an
+          // EMPTY group (no rule rows exist to drop on).
+          const gi = Number(node.getAttribute("data-gi") || -1);
+          node.addEventListener("dragover", (ev) => {
+            if (this._dragGroup == null) return;
+            ev.preventDefault();
+            node.classList.add("ghead-over");
+          });
+          node.addEventListener("dragleave", () => node.classList.remove("ghead-over"));
+          node.addEventListener("drop", (ev) => {
+            ev.preventDefault();
+            node.classList.remove("ghead-over");
+            const fromGi = this._dragGroup;
+            const from = this._dragFrom;
+            if (fromGi == null || from == null) return;
+            const target = this._staged.groups[gi];
+            if (!target) return;
+            if (fromGi === gi) {
+              const g = this._staged.groups[gi];
+              const last = (g.rules || []).length - 1;
+              if (from !== last) {
+                g.rules = moveItem(g.rules, from, last);
+                this._markDirty();
+              }
+            } else {
+              const groups = moveRuleAcrossGroups(
+                this._staged.groups, fromGi, from, gi, (target.rules || []).length);
+              if (groups) {
+                this._staged.groups = groups;
+                this._notice = `已將規則移至「${target.name || "未命名"}」群組末尾。`;
+                this._markDirty();
+              }
+            }
+            this._resetDrag();
           });
           break;
         }
