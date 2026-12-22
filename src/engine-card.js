@@ -59,7 +59,7 @@ import {
   thresholdFromWs,
   thresholdSelectOptions,
   thresholdToSave,
-  validateStaged,
+  validateStagedDetailed, summarizeValidation,
 } from "./engine-model.js";
 
 const DOM = "uninus_greenhouse_rule_engine";
@@ -108,6 +108,18 @@ const STYLES = `
   .rc .sub .row { border-bottom: 0; padding: 4px 0; }
   .rc .muted { opacity: .72; font-size: 12px; }
   .rc .err { color: #ff8a80; font-size: 12px; margin: 4px 10px; }
+  .rc .ok { color: #93d69a; font-size: 12px; margin: 4px 10px; }
+  .rc .vsum { border: 1px solid #8a2f2f; background: #2a1518; border-radius: 8px; margin: 6px 10px; font-size: 12.5px; }
+  .rc .vsum summary { cursor: pointer; padding: 7px 10px; color: #ff9d9d; font-weight: 600; list-style: none; }
+  .rc .vsum summary::-webkit-details-marker { display: none; }
+  .rc .vsum summary:before { content: "▸ "; }
+  .rc .vsum[open] summary:before { content: "▾ "; }
+  .rc .vsum .vrow { display: flex; gap: 8px; align-items: baseline; padding: 4px 10px 4px 22px; color: #f3c8c8; border-top: 1px solid #4a2024; flex-wrap: wrap; }
+  .rc .vsum .cnt { background: #8a2f2f; color: #fff; border-radius: 8px; padding: 0 7px; font-size: 11px; white-space: nowrap; }
+  .rc .field-err { color: #ff9d9d; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .rc tr.tr-invalid td { box-shadow: inset 3px 0 0 #b71c1c; }
+  .rc tr.tr-invalid td.nm { color: #ff9d9d; }
+  .rc .row.invalid { outline: 1px solid #8a2f2f; border-radius: 6px; }
   .rc label.ck { display: flex; gap: 4px; align-items: center; font-size: 13px; }
   .rc .doc { padding: 8px 12px; font-size: 13px; }
   .rc .doc li { margin: 4px 0; }
@@ -185,7 +197,9 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._ioOpen = false;
     this._ioImport = null;
     this._refocus = null; // "q" | "sq"
-    this._errors = [];
+    this._validation = [];
+    this._showValidation = false;
+    this._scrollTo = null;
     this._notice = "";
     this._loading = true;
     this._sensorQuery = "";
@@ -284,7 +298,8 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       this._dirty = false;
       this._testHits = null;
       this._hitIds = null;
-      this._errors = [];
+      this._validation = [];
+      this._showValidation = false;
       this._notice = "";
     } catch (e) {
       this._notice = "載入失敗：" + (e && e.message ? e.message : String(e));
@@ -295,17 +310,42 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
 
   _markDirty() {
     this._dirty = true;
+    if (this._showValidation) {
+      this._validation = validateStagedDetailed(this._staged);
+      if (!this._validation.length) this._showValidation = false;
+    }
     this._render();
+  }
+
+  // Errors for one staged location, or null when validation is hidden.
+  _errsAt(pred) {
+    if (!this._showValidation) return null;
+    const found = this._validation.filter(pred);
+    return found.length ? found : null;
+  }
+
+  _errHint(errs) {
+    return errs ? `<span class="field-err">⚠ ${esc(errs[0].reason)}</span>` : "";
   }
 
   // ---------------------------------------------------------------- actions
   async _save() {
     const entryId = this._entryId;
     if (!entryId || !this._hass) return;
-    const errors = validateStaged(this._staged);
-    if (errors.length) {
-      this._errors = errors;
+    const detailed = validateStagedDetailed(this._staged);
+    if (detailed.length) {
+      this._validation = detailed;
+      this._showValidation = true;
       this._notice = "";
+      const first = detailed[0];
+      this._tab = first.ti !== undefined ? "thresholds" : "rules";
+      if (first.ri !== undefined) {
+        const rule = (this._staged.groups[first.gi] || {}).rules?.[first.ri];
+        if (rule) this._openRule = rule._seq;
+        this._scrollTo = { gi: first.gi, ri: first.ri };
+      } else if (first.ti !== undefined) {
+        this._scrollTo = { ti: first.ti };
+      }
       this._render();
       return;
     }
@@ -325,7 +365,8 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           type: D + "group_save", entry_id: entryId, group: groupToSave(g),
         });
       }
-      this._errors = [];
+      this._validation = [];
+      this._showValidation = false;
       this._deletedGroups = [];
     } catch (e) {
       const msg = (e && e.message) || String(e);
@@ -501,8 +542,11 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       `<button data-act="save" class="btn">${this._dirty ? "儲存 ●" : "儲存"}</button>`,
       `</div>`
     );
-    if (this._notice) parts.push(`<div class="err">${esc(this._notice)}</div>`);
-    (this._errors || []).forEach((e) => parts.push(`<div class="err">${esc(e)}</div>`));
+    if (this._notice) {
+      const okNotice = /^(已儲存|已匯出|已匯入|收編門檻已更新|共用需求 .* 已(武裝|解除武裝))/;
+      parts.push(`<div class="${okNotice.test(this._notice) ? "ok" : "err"}">${esc(this._notice)}</div>`);
+    }
+    parts.push(this._renderValidationSummary());
     if (this._ioOpen) parts.push(this._renderIoPanel());
     parts.push(`<div class="tabs">`);
     TABS.forEach(([key, label]) => {
@@ -518,6 +562,20 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     else parts.push(this._renderAboutTab());
     this._el.innerHTML = parts.join("");
     this._bind();
+    if (this._scrollTo) {
+      const target = this._scrollTo;
+      this._scrollTo = null;
+      requestAnimationFrame(() => {
+        // Threshold rows are indexed by the filtered (non-adopted) list.
+        const filteredTi = target.ti !== undefined
+          ? (this._staged.thresholds.filter((x) => !x.adopted).indexOf(this._staged.thresholds[target.ti]))
+          : -1;
+        const sel = target.ti !== undefined
+          ? `[data-act="th-name"][data-i="${filteredTi}"]`
+          : `[data-act="rule-head"][data-gi="${target.gi}"][data-i="${target.ri}"]`;
+        this._el.querySelector(sel)?.scrollIntoView({ block: "center", behavior: "smooth" });
+      });
+    }
     if (this._refocus) {
       const sel = this._refocus === "q" ? '[data-act="q"]' : '[data-act="sq"]';
       const n = this._el.querySelector(sel);
@@ -527,6 +585,21 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       }
       this._refocus = null;
     }
+  }
+
+  _renderValidationSummary() {
+    if (!this._showValidation || !this._validation.length) return "";
+    const groups = summarizeValidation(this._validation);
+    const top = groups[0];
+    const rows = groups.map((g) => {
+      const first = g.examples[0];
+      const where = g.examples.map((e) => e.text.split("：")[0]).join("、");
+      const jump = first.ti !== undefined
+        ? `<button data-act="goto-error" data-ti="${first.ti}" class="btn sec">跳到第一處</button>`
+        : `<button data-act="goto-error" data-gi="${first.gi}" data-ri="${first.ri}" class="btn sec">跳到第一處</button>`;
+      return `<div class="vrow"><span class="cnt">×${g.count}</span><span>${esc(g.label)}${esc(g.reason)}</span><span class="muted">${esc(where)}${g.count > 2 ? " 等" : ""}</span>${jump}</div>`;
+    }).join("");
+    return `<details class="vsum"><summary>⚠ ${this._validation.length} 項待修正——最常見：${esc(top.label)}${esc(top.reason)}（×${top.count}）</summary>${rows}</details>`;
   }
 
   _fmtFired(ts) {
@@ -728,6 +801,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       <label class="ck" title="啟用群組"><input type="checkbox" data-act="g-enabled" data-gi="${gi}"${g.enabled ? " checked" : ""}>啟用</label>
       <label class="ck" title="自動控制（manual＝控制軌暫停，研判軌仍記錄）"><input type="checkbox" data-act="g-auto" data-gi="${gi}"${g.auto_master ? " checked" : ""}>自動控制</label>
       <span class="chip">${(g.rules || []).length} 條規則</span>
+      ${this._errsAt((e) => e.gi === gi) ? `<span class="chip" style="border-color:#8a2f2f;color:#ff9d9d">${this._validation.filter((e) => e.gi === gi).length} 項錯誤</span>` : ""}
       <span style="flex:1"></span>
       <select data-act="g-tpl">${TEMPLATES.map((t) => `<option value="${t.key}"${this._tplKey === t.key ? " selected" : ""}>${esc(t.name)}</option>`).join("")}</select>
       <button data-act="g-tpl-add" data-gi="${gi}" class="btn sec">插入範本</button>
@@ -748,11 +822,12 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         ? ` <span class="audit">持續${esc(r.duration_seconds)}s</span>` : "";
       const mr = r.max_runtime_seconds
         ? ` <span class="audit">極限${esc(r.max_runtime_seconds)}s</span>` : "";
-      html += `<tr class="${hit ? "tr-hit " : ""}${r.enabled ? "" : "tr-off"}" data-act="rule-head" data-gi="${gi}" data-i="${i}" draggable="true">
+      const ruleErrs = this._errsAt((e) => e.gi === gi && e.ri === i);
+      html += `<tr class="${hit ? "tr-hit " : ""}${r.enabled ? "" : "tr-off"}${ruleErrs ? " tr-invalid" : ""}" data-act="rule-head" data-gi="${gi}" data-i="${i}" draggable="true">
         <td class="audit">${i + 1}</td>
         <td class="grip">⠿</td>
         <td><label class="sw"><input type="checkbox" data-act="row-on" data-gi="${gi}" data-i="${i}"${r.enabled ? " checked" : ""}><span class="tr"></span></label></td>
-        <td class="nm" data-act="row-open" data-gi="${gi}" data-i="${i}">${esc(r.name || "（未命名）")}</td>
+        <td class="nm" data-act="row-open" data-gi="${gi}" data-i="${i}">${esc(r.name || "（未命名）")}${ruleErrs ? ` <span class="field-err">⚠ ${ruleErrs.length}</span>` : ""}</td>
         <td>${this._condTokens(r) || `<span class="audit">—</span>`}</td>
         <td>${trig}${dur}${mr} <span class="audit">${esc(r.cooldown)}s</span></td>
         <td>${this._actBadges(r)}</td>
@@ -776,7 +851,8 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       this._staged.thresholds.filter((t) => !t.adopted));
     let html = `<div class="sub">`;
     // --- rule header fields
-    html += `<div class="row">
+    const headErrs = this._errsAt((e) => e.gi === gi && e.ri === ri && e.scope === "rule");
+    html += `<div class="row${headErrs ? " invalid" : ""}">
       <input class="txt" data-act="r-name" data-gi="${gi}" data-i="${ri}" value="${esc(r.name)}" placeholder="規則名稱">
       <label class="ck"><input type="checkbox" data-act="r-enabled" data-gi="${gi}" data-i="${ri}"${r.enabled ? " checked" : ""}>啟用</label>
       <select data-act="r-trigger" data-gi="${gi}" data-i="${ri}">${TRIGGERS.map((t) => `<option value="${t}"${r.trigger === t ? " selected" : ""}>${esc(TRIGGER_LABELS[t] || t)}</option>`).join("")}</select>`;
@@ -787,6 +863,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       <span class="muted">cooldown</span><input class="num" type="number" min="0" data-act="r-cooldown" data-gi="${gi}" data-i="${ri}" value="${esc(r.cooldown)}" title="動作最小間隔（秒）">
       <span class="muted">最大運轉s</span><input class="num" type="number" min="0" data-act="r-maxrt" data-gi="${gi}" data-i="${ri}" value="${r.max_runtime_seconds == null ? "" : esc(r.max_runtime_seconds)}" placeholder="無" title="目標持續運轉超過 N 秒且條件仍成立→截止（留空＝不追蹤）">
       <select data-act="r-sourceloss" data-gi="${gi}" data-i="${ri}">${SOURCE_LOSS_POLICIES.map((p) => `<option value="${p}"${r.source_loss === p ? " selected" : ""}>來源失效：${esc(SOURCE_LOSS_LABELS[p] || p)}</option>`).join("")}</select>
+      ${this._errHint(headErrs)}
     </div>`;
     // --- conditions
     const node = r.conditions || { logic: "all", children: [] };
@@ -802,7 +879,8 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       <button data-act="c-add" data-kind="state" data-gi="${gi}" data-i="${ri}" class="btn sec">＋狀態</button>
     </div>`;
     (node.children || []).forEach((c, j) => {
-      html += `<div class="row">
+      const condErrs = this._errsAt((e) => e.gi === gi && e.ri === ri && e.ci === j);
+      html += `<div class="row${condErrs ? " invalid" : ""}">
         <select data-act="c-kind" data-gi="${gi}" data-i="${ri}" data-j="${j}">${CONDITION_KINDS.map((k) => `<option value="${k}"${c.kind === k ? " selected" : ""}>${esc(CONDITION_LABELS[k] || k)}</option>`).join("")}</select>
         <span class="muted">感測器</span>
         <input class="txt" data-act="c-sensor" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(c.sensor)}" list="ec-entities" placeholder="entity_id">`;
@@ -817,13 +895,14 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         html += `<select data-act="c-op" data-gi="${gi}" data-i="${ri}" data-j="${j}">${OPS.map((o) => `<option value="${o}"${c.op === o ? " selected" : ""}>${esc(OP_LABELS[o])}</option>`).join("")}</select>`;
         html += this._targetEditor("target", c.target, gi, ri, j, thOpts);
       }
-      html += `<button data-act="c-del" data-gi="${gi}" data-i="${ri}" data-j="${j}" class="btn danger">刪除</button></div>`;
+      html += `<button data-act="c-del" data-gi="${gi}" data-i="${ri}" data-j="${j}" class="btn danger">刪除</button>${this._errHint(condErrs)}</div>`;
     });
     // --- actions
     html += `<div class="row"><h4 style="margin:0">動作序列（依序執行）</h4><span style="flex:1"></span>
       <button data-act="a-add" data-gi="${gi}" data-i="${ri}" class="btn sec">＋ 動作</button></div>`;
     (r.actions || []).forEach((a, j) => {
-      html += `<div class="row">
+      const actErrs = this._errsAt((e) => e.gi === gi && e.ri === ri && e.ai === j);
+      html += `<div class="row${actErrs ? " invalid" : ""}">
         <span class="muted">#${j + 1}</span>
         <select data-act="a-kind" data-gi="${gi}" data-i="${ri}" data-j="${j}">${ACTION_KINDS.map((k) => `<option value="${k}"${a.kind === k ? " selected" : ""}>${esc(ACTION_LABELS[k] || k)}</option>`).join("")}</select>`;
       if (ACTUATION_KINDS.includes(a.kind)) {
@@ -838,7 +917,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       }
       html += `<span class="muted">延遲s</span><input class="num" type="number" min="0" step="any" data-act="a-delay" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(a.delay_after)}">
         <select data-act="a-ofail" data-gi="${gi}" data-i="${ri}" data-j="${j}">${ON_FAILURE_MODES.map((m) => `<option value="${m}"${a.on_failure === m ? " selected" : ""}>${esc(ON_FAILURE_LABELS[m] || m)}</option>`).join("")}</select>
-        <button data-act="a-del" data-gi="${gi}" data-i="${ri}" data-j="${j}" class="btn danger">刪除</button>`;
+        <button data-act="a-del" data-gi="${gi}" data-i="${ri}" data-j="${j}" class="btn danger">刪除</button>${this._errHint(actErrs)}`;
       if (a.kind === "service_call" || a.kind === "fire_event") {
         html += `<div style="flex-basis:100%">
           <span class="muted">資料（每行 key=value；可用佔位符 ${PLACEHOLDER_KEYS.map((k) => `{${k}}`).join(" ")}）</span>
@@ -882,9 +961,11 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       <button data-act="add-threshold" class="btn">＋ 新增門檻值</button></h3>`;
     html += `<table class="ft"><thead><tr><th>#</th><th>名稱</th><th>單位</th><th>值</th><th>最小</th><th>最大</th><th>Step</th><th>匯出</th><th>entity</th><th></th></tr></thead><tbody>`;
     mine.forEach((t, i) => {
-      html += `<tr>
+      const ti = this._staged.thresholds.indexOf(t);
+      const thErrs = this._errsAt((e) => e.ti === ti);
+      html += `<tr${thErrs ? ' class="tr-invalid"' : ""}>
         <td class="audit">${i + 1}</td>
-        <td><input style="width:140px" data-act="th-name" data-i="${i}" value="${esc(t.name)}" placeholder="名稱"></td>
+        <td><input style="width:140px" data-act="th-name" data-i="${i}" value="${esc(t.name)}" placeholder="名稱">${this._errHint(thErrs)}</td>
         <td><input style="width:58px" data-act="th-unit" data-i="${i}" value="${esc(t.unit)}" placeholder="單位"></td>
         <td><input class="num" type="number" step="any" data-act="th-value" data-i="${i}" value="${esc(t.value)}"></td>
         <td><input class="num" type="number" step="any" data-act="th-min" data-i="${i}" value="${esc(t.min)}"></td>
@@ -1164,6 +1245,22 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
             this._render();
           });
           break;
+        case "goto-error": {
+          const ti = node.getAttribute("data-ti");
+          if (ti !== null && ti !== "") {
+            this._tab = "thresholds";
+            this._scrollTo = { ti: Number(ti) };
+          } else {
+            const gi = Number(node.getAttribute("data-gi"));
+            const ri = Number(node.getAttribute("data-ri"));
+            const rule = (this._staged.groups[gi] || {}).rules?.[ri];
+            if (rule) this._openRule = rule._seq;
+            this._tab = "rules";
+            this._scrollTo = { gi, ri };
+          }
+          this._render();
+          break;
+        }
         case "pick-entry":
           node.addEventListener("change", () => {
             this._config = {...this._config, entry_id: node.value};

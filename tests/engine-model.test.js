@@ -10,6 +10,7 @@ import {
   emptyStateCondition, emptyAction, emptyThreshold, emptyTarget, moveItem,
   groupToSave, ruleToSave, actionToSave, thresholdToSave, condToSave,
   groupFromWs, thresholdFromWs, thresholdSelectOptions, validateStaged,
+  validateStagedDetailed, summarizeValidation,
   fmtHit, fmtActionStatus, isCutoffRecord, fmtCutoff, fmtSnapshot,
   fmtDemand, demandMemberText,
   templateSkeleton, templateToGroup, groupsReferencingSensor,
@@ -257,6 +258,40 @@ test("validateStaged: rule + condition + action invariant errors", () => {
     const errors = validateStaged({groups: [{name: "G", rules: [rule]}]});
     assert.ok(errors.some((e) => e.includes(needle)), `missing ${needle}: ${errors}`);
   }
+});
+
+test("validateStagedDetailed: carries staged location + reason", () => {
+  const detailed = validateStagedDetailed({
+    thresholds: [{name: "", value: 1, min: 0, max: 10, step: 1}],
+    groups: [{name: "G", rules: [{...emptyRule(), name: "R",
+      conditions: {logic: "all", children: [{kind: "compare", sensor: "", op: "gt", target: emptyTarget()}]}}]}],
+  });
+  const th = detailed.find((e) => e.scope === "threshold");
+  assert.equal(th.ti, 0);
+  assert.equal(th.field, "name");
+  assert.equal(th.reason, "名稱必填");
+  const cond = detailed.find((e) => e.scope === "condition");
+  assert.equal(cond.gi, 0);
+  assert.equal(cond.ri, 0);
+  assert.equal(cond.ci, 0);
+  assert.equal(cond.field, "sensor");
+  assert.equal(cond.reason, "感測器必填");
+  // string view stays identical
+  assert.deepEqual(validateStaged({
+    thresholds: [{name: "", value: 1, min: 0, max: 10, step: 1}],
+  }), detailed.filter((e) => e.scope === "threshold").map((e) => e.text));
+});
+
+test("summarizeValidation: identical errors collapse by field+reason, count desc", () => {
+  const mk = (gi, ri) => ({scope: "condition", gi, ri, ci: 1, field: "sensor",
+    text: `群組 #${gi + 1} 規則 #${ri + 1} 條件 #2：感測器必填`, reason: "感測器必填"});
+  const groups = summarizeValidation([mk(0, 0), mk(0, 1), mk(0, 2), {scope: "rule", gi: 0, ri: 0, field: "name", text: "群組 #1 規則 #1：名稱必填", reason: "名稱必填"}]);
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].field, "sensor");
+  assert.equal(groups[0].label, "條件");
+  assert.equal(groups[0].count, 3);
+  assert.equal(groups[0].examples.length, 2);
+  assert.equal(groups[1].count, 1);
 });
 
 test("fmtHit: lane + marks + would_execute wording", () => {

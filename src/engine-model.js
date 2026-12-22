@@ -528,118 +528,156 @@ export function thresholdSelectOptions(thresholds) {
 
 // -------------------------------------------------------------- validation
 
-function validateTarget(t, tag, errors) {
+const FIELD_LABELS = {
+  name: "名稱", sensor: "條件", threshold_id: "門檻值",
+  entity: "目標 entity", value: "值", low: "區間下界", high: "區間上界",
+  op: "運算子", zone: "區間位置", conditions: "條件", cooldown: "cooldown",
+  trigger: "觸發", duration_seconds: "持續時間", max_runtime_seconds: "最大運轉",
+  kind: "動作類型", target: "目標 entity", service: "服務",
+  event_type: "事件類型", position: "位置", delay_after: "delay_after",
+  on_failure: "on_failure", min: "最小值", max: "最大值", step: "step",
+};
+
+function validateTarget(t, tag, errors, loc) {
   if (!t) {
-    errors.push(`${tag}：缺少目標`);
+    errors.push({ ...loc, field: "target", text: `${tag}：缺少目標` });
     return;
   }
   if (t.source === "threshold" && !String(t.threshold_id || "").trim()) {
-    errors.push(`${tag}：請選擇門檻值`);
+    errors.push({ ...loc, field: "threshold_id", text: `${tag}：請選擇門檻值` });
   }
   if (t.source === "entity" && !String(t.entity || "").trim()) {
-    errors.push(`${tag}：請填 entity id`);
+    errors.push({ ...loc, field: "entity", text: `${tag}：請填 entity id` });
   }
   if (t.source === "literal" && (t.value === "" || t.value === null || t.value === undefined)) {
-    errors.push(`${tag}：請填值或改選門檻值／entity`);
+    errors.push({ ...loc, field: "value", text: `${tag}：請填值或改選門檻值／entity` });
   }
 }
 
-function validateCond(c, tag, errors) {
+function validateCond(c, tag, errors, loc) {
   if (!String((c || {}).sensor || "").trim()) {
-    errors.push(`${tag}：感測器必填`);
+    errors.push({ ...loc, field: "sensor", text: `${tag}：感測器必填` });
     return;
   }
   if (c.kind === "band") {
-    if (!BAND_ZONES.includes(c.zone)) errors.push(`${tag}：區間位置無效`);
-    validateTarget(c.low, `${tag} 下界`, errors);
-    validateTarget(c.high, `${tag} 上界`, errors);
+    if (!BAND_ZONES.includes(c.zone)) errors.push({ ...loc, field: "zone", text: `${tag}：區間位置無效` });
+    validateTarget(c.low, `${tag} 下界`, errors, { ...loc, field: "low" });
+    validateTarget(c.high, `${tag} 上界`, errors, { ...loc, field: "high" });
     return;
   }
   if (c.kind === "state") {
-    if (!STATE_OPS.includes(c.op)) errors.push(`${tag}：狀態運算子僅限 ＝／≠`);
+    if (!STATE_OPS.includes(c.op)) errors.push({ ...loc, field: "op", text: `${tag}：狀態運算子僅限 ＝／≠` });
     if (c.value === "" || c.value === null || c.value === undefined) {
-      errors.push(`${tag}：請填狀態值`);
+      errors.push({ ...loc, field: "value", text: `${tag}：請填狀態值` });
     }
     return;
   }
-  if (!OPS.includes(c.op)) errors.push(`${tag}：運算子無效`);
-  validateTarget(c.target, `${tag} 目標`, errors);
+  if (!OPS.includes(c.op)) errors.push({ ...loc, field: "op", text: `${tag}：運算子無效` });
+  validateTarget(c.target, `${tag} 目標`, errors, { ...loc, field: "target" });
 }
 
-function validateNode(node, tag, errors) {
+function validateNode(node, tag, errors, loc) {
   const children = (node && node.children) || [];
-  if (!children.length) errors.push(`${tag}：至少需要一個條件`);
-  children.forEach((c, ci) => validateCond(c, `${tag} 條件 #${ci + 1}`, errors));
+  if (!children.length) errors.push({ ...loc, field: "conditions", text: `${tag}：至少需要一個條件` });
+  children.forEach((c, ci) => validateCond(c, `${tag} 條件 #${ci + 1}`, errors, { ...loc, ci }));
 }
 
-function validateAction(a, tag, errors) {
+function validateAction(a, tag, errors, loc) {
   if (!ACTION_KINDS.includes(a.kind)) {
-    errors.push(`${tag}：動作類型無效`);
+    errors.push({ ...loc, field: "kind", text: `${tag}：動作類型無效` });
     return;
   }
   if (ACTUATION_KINDS.includes(a.kind) && !String(a.target || "").trim()) {
-    errors.push(`${tag}：請填目標 entity`);
+    errors.push({ ...loc, field: "target", text: `${tag}：請填目標 entity` });
   }
   if (a.kind === "service_call" &&
       !/^[a-z0-9_]+\.[a-z0-9_]+$/.test(String(a.service || ""))) {
-    errors.push(`${tag}：服務須為 domain.name 格式`);
+    errors.push({ ...loc, field: "service", text: `${tag}：服務須為 domain.name 格式` });
   }
   if (a.kind === "fire_event" && !/^[a-z0-9_]+$/.test(String(a.event_type || ""))) {
-    errors.push(`${tag}：事件類型須為小寫英數字`);
+    errors.push({ ...loc, field: "event_type", text: `${tag}：事件類型須為小寫英數字` });
   }
   if (a.kind === "cover_set_position") {
-    const p = Number((a.data || {}).position);
-    if (Number.isNaN(p) || p < 0 || p > 100) {
-      errors.push(`${tag}：position 須為 0–100`);
+    const pos = Number((a.data || {}).position);
+    if (Number.isNaN(pos) || pos < 0 || pos > 100) {
+      errors.push({ ...loc, field: "position", text: `${tag}：position 須為 0–100` });
     }
   }
-  if (!(Number(a.delay_after) >= 0)) errors.push(`${tag}：delay_after 不得為負`);
+  if (!(Number(a.delay_after) >= 0)) errors.push({ ...loc, field: "delay_after", text: `${tag}：delay_after 不得為負` });
   if (!ON_FAILURE_MODES.includes(a.on_failure)) {
-    errors.push(`${tag}：on_failure 無效`);
+    errors.push({ ...loc, field: "on_failure", text: `${tag}：on_failure 無效` });
   }
 }
 
-/** Client-side pre-validation before save; returns a list of zh-Hant errors.
- *  Mirrors the integration's rules.py validators so a bad payload is caught
- *  in the card, not as a WS error round-trip. */
-export function validateStaged(staged) {
+/** Client-side pre-validation before save, returning STRUCTURED errors.
+ *  Each entry carries its staged location (gi/ri/ci/ai/ti + field) so the
+ *  card can mark the offending row inline and collapse repeats into one
+ *  summary, instead of listing every error in the header. Mirrors the
+ *  integration's rules.py validators so a bad payload is caught in the
+ *  card, not as a WS error round-trip. */
+export function validateStagedDetailed(staged) {
   const errors = [];
-  (staged.thresholds || []).forEach((t, i) => {
-    const tag = `門檻值 #${i + 1}`;
-    if (!String(t.name || "").trim()) errors.push(`${tag}：名稱必填`);
-    if (Number.isNaN(Number(t.value))) errors.push(`${tag}：值必須是數字`);
+  (staged.thresholds || []).forEach((t, ti) => {
+    const tag = `門檻值 #${ti + 1}`;
+    const loc = { scope: "threshold", ti };
+    if (!String(t.name || "").trim()) errors.push({ ...loc, field: "name", text: `${tag}：名稱必填` });
+    if (Number.isNaN(Number(t.value))) errors.push({ ...loc, field: "value", text: `${tag}：值必須是數字` });
     if (Number(t.min) > Number(t.max)) {
-      errors.push(`${tag}：最小值不得大於最大值`);
+      errors.push({ ...loc, field: "min", text: `${tag}：最小值不得大於最大值` });
     }
-    if (!(Number(t.step) > 0)) errors.push(`${tag}：step 必須大於 0`);
+    if (!(Number(t.step) > 0)) {
+      errors.push({ ...loc, field: "step", text: `${tag}：step 必須大於 0` });
+    }
     // Adopted thresholds are NOT an error here: thresholds_save carries them
     // through untouched (the rc number entity stays the source). The card
     // renders their value column read-only.
   });
   (staged.groups || []).forEach((g, gi) => {
     const gtag = `群組 #${gi + 1}`;
-    if (!String(g.name || "").trim()) errors.push(`${gtag}：名稱必填`);
+    if (!String(g.name || "").trim()) errors.push({ scope: "group", gi, field: "name", text: `${gtag}：名稱必填` });
     (g.rules || []).forEach((r, ri) => {
       const tag = `${gtag} 規則 #${ri + 1}`;
-      if (!String(r.name || "").trim()) errors.push(`${tag}：名稱必填`);
-      if (!(Number(r.cooldown) >= 0)) errors.push(`${tag}：cooldown 不得為負`);
+      const loc = { scope: "rule", gi, ri };
+      if (!String(r.name || "").trim()) errors.push({ ...loc, field: "name", text: `${tag}：名稱必填` });
+      if (!(Number(r.cooldown) >= 0)) errors.push({ ...loc, field: "cooldown", text: `${tag}：cooldown 不得為負` });
       if (r.trigger === "edge" && !EDGE_DIRECTIONS.includes(r.edge_direction)) {
-        errors.push(`${tag}：邊緣觸發需要方向（上升／下降）`);
+        errors.push({ ...loc, field: "trigger", text: `${tag}：邊緣觸發需要方向（上升／下降）` });
       }
       if (r.trigger === "edge" && Number(r.duration_seconds) > 0) {
-        errors.push(`${tag}：邊緣觸發不能同時有持續時間`);
+        errors.push({ ...loc, field: "duration_seconds", text: `${tag}：邊緣觸發不能同時有持續時間` });
       }
       if (r.max_runtime_seconds !== null && r.max_runtime_seconds !== undefined &&
           r.max_runtime_seconds !== "" && !(Number(r.max_runtime_seconds) > 0)) {
-        errors.push(`${tag}：最大運轉須為正數或留空`);
+        errors.push({ ...loc, field: "max_runtime_seconds", text: `${tag}：最大運轉須為正數或留空` });
       }
-      validateNode(r.conditions, tag, errors);
+      validateNode(r.conditions, tag, errors, { scope: "condition", gi, ri });
       (r.actions || []).forEach((a, ai) => {
-        validateAction(a, `${tag} 動作 #${ai + 1}`, errors);
+        validateAction(a, `${tag} 動作 #${ai + 1}`, errors, { scope: "action", gi, ri, ai });
       });
     });
   });
-  return errors;
+  return errors.map((e) => ({ ...e, reason: e.text.slice(e.text.lastIndexOf("：") + 1) }));
+}
+export function validateStaged(staged) {
+  return validateStagedDetailed(staged).map((e) => e.text);
+}
+
+/** Group detailed errors by (field, reason) — the screenshot case was 12
+ *  identical "感測器必填" lines. Returns groups sorted by count desc,
+ *  each with up to two example locations for a jump-to-first target. */
+export function summarizeValidation(detailed) {
+  const byKey = new Map();
+  for (const e of detailed || []) {
+    const reason = e.text.slice(e.text.lastIndexOf("：") + 1);
+    const key = `${e.field}|${reason}`;
+    if (!byKey.has(key)) {
+      byKey.set(key, { field: e.field, label: FIELD_LABELS[e.field] || e.field, reason, count: 0, examples: [] });
+    }
+    const g = byKey.get(key);
+    g.count += 1;
+    if (g.examples.length < 2) g.examples.push(e);
+  }
+  return [...byKey.values()].sort((a, b) => b.count - a.count);
 }
 
 // ------------------------------------------------------- dry-run + records
