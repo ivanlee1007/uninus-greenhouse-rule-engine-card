@@ -593,9 +593,91 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       this._render();
       return;
     }
+    if (auto) {
+      // v0.9.3: SILENT auto-save. The old path ran a full _loadState()
+      // re-render here — it rebuilt the whole shadow DOM and destroyed the
+      // editing context (focus lost, open rule editors collapsed, scroll
+      // jumped, in-flight input reset: the flicker complaint). Instead:
+      // flip the save indicator in place and re-sync ids quietly (no dom
+      // rebuild). The ● disappearing from the button is the feedback.
+      this._dirty = false;
+      this._updateSaveIndicator();
+      this._resyncQuiet();
+      return;
+    }
     await this._loadState();
-    this._notice = auto ? "自動儲存。" : "已儲存。";
+    this._notice = "已儲存。";
     this._render();
+  }
+
+  _updateSaveIndicator() {
+    // v0.9.3: targeted save-button flip — no full re-render.
+    const btn = this._el.querySelector('[data-act="save"]');
+    if (btn) btn.textContent = this._dirty ? "儲存 ●" : "儲存";
+  }
+
+  async _resyncQuiet() {
+    // v0.9.3: silent post-auto-save re-sync. Rebuild _staged from the
+    // server so freshly assigned ids land in the staged state (without
+    // this, the next save re-sends id-less rows and the server hands out
+    // NEW ids every time → rule/group entities churn). Then remap the open
+    // editor marker across the fresh _seq values (ruleFromWs re-sequences
+    // everything) so an open rule editor survives. NO dom rebuild — the
+    // on-screen values already equal the just-saved state.
+    //
+    // Race note: if the user types during the round-trip, the keystroke
+    // lives in the pre-resync object; the input handlers assign node.value
+    // wholesale, so the NEXT keystroke in that field re-applies the full
+    // value onto the fresh object and it self-heals.
+    const entryId = this._entryId;
+    if (!entryId || !this._hass) return;
+    // Remember the open rule editor: by id when it has one, else by group
+    // + rule index (brand-new rows the server just ided).
+    let openById = null;
+    let openGid = null;
+    let openGidx = null;
+    let openRi = null;
+    (this._staged.groups || []).forEach((g, gi) => {
+      const ri = (g.rules || []).findIndex((r) => r._seq === this._openRule);
+      if (ri >= 0) {
+        openById = g.rules[ri].id || null;
+        openGid = g.id || null;
+        openGidx = gi;
+        openRi = ri;
+      }
+    });
+    try {
+      const [gl, egRes] = await Promise.all([
+        this._hass.connection.sendMessagePromise({
+          type: D + "groups_list", entry_id: entryId,
+        }),
+        this._hass.connection
+          .sendMessagePromise({ type: D + "entity_groups_list", entry_id: entryId })
+          .catch(() => ({ entity_groups: [] })),
+      ]);
+      this._staged = {
+        groups: (gl.groups || []).map(groupFromWs),
+        thresholds: (gl.thresholds || []).map(thresholdFromWs),
+        entityGroups: ((egRes && egRes.entity_groups) || []).map(normalizeEntityGroup),
+      };
+      // Remap the open-editor marker onto the fresh _seq values.
+      this._openRule = null;
+      const newGroups = this._staged.groups || [];
+      let target = null;
+      if (openById) {
+        for (const g of newGroups) {
+          const r = (g.rules || []).find((rr) => rr.id === openById);
+          if (r) { target = r; break; }
+        }
+      } else if (openRi !== null) {
+        let g = openGid ? newGroups.find((gg) => gg.id === openGid) : null;
+        if (!g && newGroups[openGidx]) g = newGroups[openGidx];
+        if (g && (g.rules || [])[openRi]) target = g.rules[openRi];
+      }
+      if (target) this._openRule = target._seq;
+    } catch (e) {
+      // quiet — the next manual save's _loadState() re-syncs everything
+    }
   }
 
   async _dryRun(gi) {

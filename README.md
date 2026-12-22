@@ -26,6 +26,12 @@ npm test           # node --test（model 層單元測試）
 npm run build      # → uninus-greenhouse-rule-engine-card.js
 ```
 
+版本 0.9.3 — 自動儲存靜默化（2026-12-23）：自動儲存不再觸發全量重繪——
+舊路徑储存成功後 _loadState()＋_render() 重建整個 shadow DOM，造成畫面閃爍、
+欄位失焦、開中的規則編輯器收合、編輯到一半的內容跳掉。現在：儲存按鈕指標
+targeted 更新（儲存 ●→儲存）＋_resyncQuiet 靜默重抓（同步後端指派 ID 防
+entity churn）＋_openRule 重映射（編輯器 surviving _seq 重排）。全程不重建
+DOM——焦點、捲動位置、編輯語境完整保留。手動儲存行為不變。測試 47 全綠。
 版本 0.9.2 — 版權宣告＋版本資訊＋還原功能（2026-12-23）：頁尾版權宣告
 （© 合一智聯科技 Uninus・版權所有，恒常可見）；說明頁新增「版本資訊」
 （卡片版本＋引擎版本——引擎版本取後端 storage_health.engine_version，需後端
