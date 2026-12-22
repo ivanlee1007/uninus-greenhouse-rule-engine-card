@@ -196,6 +196,10 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._faultEntities = {};
     this._ioOpen = false;
     this._ioImport = null;
+    this._ioScope = "all"; // "all" | "one" | "custom"
+    this._ioGroup = "";
+    this._ioCustomIds = [];
+    this._ioThresholdMode = "referenced"; // "all" | "referenced" | "none"
     this._refocus = null; // "q" | "sq"
     this._validation = [];
     this._showValidation = false;
@@ -1105,21 +1109,48 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
 
   // ------------------------------------------------------------- 匯出／匯入
   _renderIoPanel() {
+    const groups = this._staged.groups || [];
+    const customEmpty = this._ioScope === "custom" && !this._ioCustomIds.length;
+    const oneEmpty = this._ioScope === "one" && !this._ioGroup;
     let html = `<div class="sec"><h3>匯出／匯入<span style="flex:1"></span><button data-act="io-close" class="btn sec">關閉</button></h3>`;
-    html += `<div class="row">
-      <span style="flex:1"></span>
-      <button data-act="io-export" class="btn">匯出 JSON</button>
-    </div>`;
+    html += `<div class="row"><span class="muted">匯出範圍</span>`;
+    for (const [key, label] of [["all", "全部群組"], ["one", "單一群組"], ["custom", "自訂勾選"]]) {
+      html += `<label class="ck"><input type="radio" name="io-scope" data-act="io-scope" value="${key}"${this._ioScope === key ? " checked" : ""}>${label}</label>`;
+    }
+    if (this._ioScope === "one") {
+      html += `<select data-act="io-group">${groups.map((g) => `<option value="${esc(g.id)}"${g.id === this._ioGroup ? " selected" : ""}>${esc(g.name || "（未命名）")}（${(g.rules || []).length} 條規則）</option>`).join("")}</select>`;
+    }
+    if (this._ioScope === "custom") {
+      html += `<span style="flex-basis:100%"></span>`;
+      if (!groups.length) html += `<span class="muted">尚無群組可勾選。</span>`;
+      groups.forEach((g) => {
+        html += `<label class="ck"><input type="checkbox" data-act="io-custom" value="${esc(g.id)}"${this._ioCustomIds.includes(g.id) ? " checked" : ""}>${esc(g.name || "（未命名）")}（${(g.rules || []).length} 條規則）</label>`;
+      });
+    }
+    html += `</div>`;
+    html += `<div class="row"><span class="muted">門檻值</span>`;
+    for (const [key, label] of [["all", "全部"], ["referenced", "僅選中群組引用"], ["none", "不匯出"]]) {
+      html += `<label class="ck"><input type="radio" name="io-thmode" data-act="io-thmode" value="${key}"${this._ioThresholdMode === key ? " checked" : ""}>${label}</label>`;
+    }
+    html += `<span style="flex:1"></span><button data-act="io-export" class="btn"${customEmpty || oneEmpty ? " disabled" : ""}>匯出 JSON</button></div>`;
+    html += `<div class="row muted">匯出取自伺服器目前狀態，未儲存的變更不會包含。門檻值只匯出「僅引用」時，匯入後未被選中群組引用的門檻不會保留。</div>`;
     html += `<div class="row">
       <button data-act="io-pick" class="btn sec">選擇匯入檔案…</button>
       <input type="file" accept=".json,application/json" style="display:none" data-act="io-file">
-      <span class="muted">匯入＝整份替換（replace-only）；伺服器端先驗證格式／版本／獨佔，再原子替換。</span>
+      <span class="muted">匯入預覽後選擇「替換整份」或「合併」。</span>
     </div>`;
     const imp = this._ioImport;
     if (imp) {
-      html += `<div class="row muted">預覽：${imp.groups} 群組・${imp.rules} 規則・${imp.thresholds} 門檻值（來源：${esc(imp.source || "?")}）</div>`;
+      html += `<div class="row muted">預覽：${imp.groups} 群組・${imp.rules} 規則・${imp.thresholds} 門檻值（來源：${esc(imp.source || "?")}）${imp.partial ? "・部分匯出檔" : ""}</div>`;
+      if (imp.partial && (imp.mode || "replace") === "replace") {
+        html += `<div class="err">部分匯入檔以「替換」匯入將刪除檔案未包含的群組／門檻值；建議改用「合併」。</div>`;
+      }
       (imp.warnings || []).forEach((w) => (html += `<div class="err">警告：${esc(w)}</div>`));
-      html += `<div class="row"><button data-act="io-import" class="btn">確認匯入（替換）</button><button data-act="io-cancel" class="btn sec">取消</button></div>`;
+      html += `<div class="row"><span class="muted">匯入方式</span>`;
+      for (const [key, label] of [["replace", "替換整份"], ["merge", "合併（依 id 新增或覆蓋）"]]) {
+        html += `<label class="ck"><input type="radio" name="io-mode" data-act="io-mode" value="${key}"${(imp.mode || "replace") === key ? " checked" : ""}>${label}</label>`;
+      }
+      html += `<span style="flex:1"></span><button data-act="io-import" class="btn">確認匯入（${(imp.mode || "replace") === "merge" ? "合併" : "替換"}）</button><button data-act="io-cancel" class="btn sec">取消</button></div>`;
     }
     html += `</div>`;
     return html;
@@ -1128,12 +1159,27 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
   async _exportBundle() {
     const entryId = this._entryId;
     if (!entryId || !this._hass) return;
+    if (this._ioScope === "one" && !this._ioGroup) {
+      this._notice = "請先選擇要匯出的群組。";
+      this._render();
+      return;
+    }
+    if (this._ioScope === "custom" && !this._ioCustomIds.length) {
+      this._notice = "請至少勾選一個群組。";
+      this._render();
+      return;
+    }
     try {
+      const groupIds = this._ioScope === "all" ? undefined
+        : this._ioScope === "one" ? [this._ioGroup] : [...this._ioCustomIds];
       const bundle = await this._hass.connection.sendMessagePromise({
         type: D + "engine_export", entry_id: entryId,
+        ...(groupIds ? { group_ids: groupIds } : {}),
+        threshold_mode: this._ioThresholdMode,
       });
       const title = (this._entries || []).find((e) => e.entry_id === entryId);
-      const name = `${(title && title.title) || "entry"}_engine_${this._fmtStamp()}.json`;
+      const partial = bundle.partial || groupIds || this._ioThresholdMode !== "all";
+      const name = `${(title && title.title) || "entry"}_engine${partial ? "_partial" : ""}_${this._fmtStamp()}.json`;
       const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
@@ -1190,7 +1236,8 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           if (dangling.size) warnings.push("門檻引用懸空：" + [...dangling].join("、"));
           this._ioImport = {
             bundle, groups: bundle.groups.length, rules: ruleCount,
-            thresholds: bundle.thresholds.length,
+            thresholds: bundle.thresholds.length, partial: !!bundle.partial,
+            mode: "replace",
             source: bundle.source_entry || file.name, warnings,
           };
         }
@@ -1212,11 +1259,15 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     try {
       await this._hass.connection.sendMessagePromise({
         type: D + "engine_import", entry_id: entryId, payload: imp.bundle,
+        mode: imp.mode || "replace",
       });
+      const mode = imp.mode || "replace";
       this._ioImport = null;
       this._ioOpen = false;
       await this._loadState();
-      this._notice = `已匯入：${imp.groups} 群組・${imp.thresholds} 門檻值（整份替換）。`;
+      this._notice = mode === "merge"
+        ? `已合併匯入：${imp.groups} 群組・${imp.thresholds} 門檻值（依 id 新增或覆蓋，其餘保留）。`
+        : `已匯入：${imp.groups} 群組・${imp.thresholds} 門檻值（整份替換）。`;
     } catch (e) {
       const msg = (e && e.message) || String(e);
       this._notice = e && e.code === "claim_conflict"
@@ -1657,6 +1708,37 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           node.addEventListener("click", () => {
             this._ioOpen = false;
             this._ioImport = null;
+            this._render();
+          });
+          break;
+        case "io-scope":
+          node.addEventListener("change", () => {
+            this._ioScope = node.value;
+            if (this._ioScope === "custom" && !this._ioCustomIds.length) {
+              this._ioCustomIds = (this._staged.groups || []).map((g) => g.id);
+            }
+            if (this._ioScope === "one" && !this._ioGroup && this._staged.groups?.length) {
+              this._ioGroup = this._staged.groups[0].id;
+            }
+            this._render();
+          });
+          break;
+        case "io-group":
+          node.addEventListener("change", () => { this._ioGroup = node.value; this._render(); });
+          break;
+        case "io-custom":
+          node.addEventListener("change", () => {
+            this._ioCustomIds = this._ioCustomIds.filter((id) => id !== node.value);
+            if (node.checked) this._ioCustomIds.push(node.value);
+            this._render();
+          });
+          break;
+        case "io-thmode":
+          node.addEventListener("change", () => { this._ioThresholdMode = node.value; this._render(); });
+          break;
+        case "io-mode":
+          node.addEventListener("change", () => {
+            if (this._ioImport) this._ioImport.mode = node.value;
             this._render();
           });
           break;
