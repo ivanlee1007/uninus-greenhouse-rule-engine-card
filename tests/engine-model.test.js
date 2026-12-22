@@ -17,6 +17,7 @@ import {
   fmtDemand, demandMemberText,
   templateSkeleton, templateToGroup, groupsReferencingSensor,
   parseDataLines, formatDataLines, parseClaimConflict,
+  ruleToJsonText, ruleFromJson,
 } from "../src/engine-model.js";
 
 test("config: normalize + stub", () => {
@@ -865,4 +866,60 @@ test("validateStaged: duplicate rules refused (name-independent), cross-group OK
   assert.ok(!fixed.some((t) => t.includes("完全相同")));
   const cross = validateStaged({ groups: [grp([mk("A")]), grp([mk("A")], "G2")] });
   assert.ok(!cross.some((t) => t.includes("完全相同")));
+});
+
+// ---- v0.10.0 JSON editing mode ----
+
+test("json mode: save-payload round-trip", () => {
+  const rule = emptyRule();
+  rule.id = "abc123";
+  rule.name = "低溫閉捲揚";
+  rule.cooldown = 60;
+  rule.duration_seconds = 5;
+  rule.conditions.children[0].sensor = "sensor.z1s1";
+  rule.conditions.children[0].op = "lt";
+  rule.conditions.children[0].target = {source: "literal", threshold_id: "", entity: "", value: "18"};
+  rule.actions = [{...emptyAction(), kind: "cover_close", target: "cover.north_up"}];
+  const text = ruleToJsonText(rule);
+  const payload = JSON.parse(text);
+  assert.equal(payload.name, "低溫閉捲揚");
+  assert.equal(payload.id, "abc123");
+  assert.deepEqual(payload.actions[0], {kind: "cover_close", target: "cover.north_up"});
+  const res = ruleFromJson(rule, text);
+  assert.equal(res.ok, true);
+  // _seq survives the merge — the open editor and event delegation keep
+  // pointing at the same staged row.
+  assert.equal(res.rule._seq, rule._seq);
+  Object.assign(rule, res.rule);
+  // Normalization is idempotent: re-saving the applied row yields the
+  // same payload the text was built from (what you see is what saves).
+  assert.deepEqual(ruleToSave(rule), payload);
+});
+
+test("json mode: invalid text is rejected, shape-guarded", () => {
+  const rule = emptyRule();
+  const bad = ruleFromJson(rule, "{oops");
+  assert.equal(bad.ok, false);
+  assert.match(bad.error, /語法/);
+  assert.equal(ruleFromJson(rule, "[1,2]").ok, false);
+  assert.equal(ruleFromJson(rule, '"x"').ok, false);
+  // Unknown/UI-only keys in the text never reach editor state (the parsed
+  // object passes through the ruleFromWs whitelist).
+  const res = ruleFromJson(rule, JSON.stringify({name: "N", _seq: 999999, _jsonMode: true, bogus: 1}));
+  assert.equal(res.ok, true);
+  assert.equal(res.rule.name, "N");
+  assert.equal(res.rule._seq, rule._seq); // the text's _seq is ignored
+  assert.equal("bogus" in res.rule, false);
+});
+
+test("json mode: duplicate clears JSON UI state", () => {
+  const rule = emptyRule();
+  rule._jsonMode = true;
+  rule._jsonText = "{}";
+  rule._jsonError = "x";
+  const c = duplicateRule(rule);
+  assert.equal(c._jsonMode, false);
+  assert.equal(c._jsonText, "");
+  assert.equal(c._jsonError, "");
+  assert.equal(c.id, "");
 });

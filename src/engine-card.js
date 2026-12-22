@@ -53,7 +53,9 @@ import {
   normalizeCardConfig,
   parseClaimConflict,
   parseDataLines,
+  ruleFromJson,
   ruleFromWs,
+  ruleToJsonText,
   ruleToSave,
   templateToGroup,
   thresholdFromWs,
@@ -167,6 +169,10 @@ const STYLES = `
     .seg { display: inline-flex; border: 1px solid rgba(127,127,127,.4); border-radius: 6px; overflow: hidden; flex: none; }
     .seg-b { border: 0; background: transparent; color: inherit; font: inherit; padding: 3px 10px; cursor: pointer; }
     .seg-b.on { background: rgba(127,127,127,.16); background: color-mix(in srgb, var(--primary-color) 16%, transparent); font-weight: 600; }
+    /* v0.10.0 JSON editing mode — theme-adaptive (never hardcode dark-only
+       interactive colors; the farm instance runs light theme). */
+    .json-area { display:block; width:100%; box-sizing:border-box; min-height:260px; resize:vertical; padding:8px 10px; border:1px solid rgba(127,127,127,.4); border-radius:6px; background:transparent; color:inherit; font-family:ui-monospace,"Cascadia Mono",Consolas,monospace; font-size:12px; line-height:1.55; }
+    .json-area:focus { outline:none; border-color:rgba(127,127,127,.65); border-color:color-mix(in srgb, var(--primary-color) 55%, transparent); }
     .eg-mem { display: inline-flex; align-items: center; gap: 4px; margin: 1px 4px 1px 0; padding: 1px 7px; border-radius: 10px; background: rgba(127,127,127,.12); font-size: 12px; }
     .eg-mem .ep-x { cursor: pointer; opacity: .7; }
     .eg-mem .ep-x:hover { opacity: 1; }
@@ -637,10 +643,12 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     let openGid = null;
     let openGidx = null;
     let openRi = null;
+    let openRuleOld = null;
     (this._staged.groups || []).forEach((g, gi) => {
       const ri = (g.rules || []).findIndex((r) => r._seq === this._openRule);
       if (ri >= 0) {
         openById = g.rules[ri].id || null;
+        openRuleOld = g.rules[ri];
         openGid = g.id || null;
         openGidx = gi;
         openRi = ri;
@@ -675,6 +683,13 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         if (g && (g.rules || [])[openRi]) target = g.rules[openRi];
       }
       if (target) this._openRule = target._seq;
+      // v0.10.0: JSON editing-mode UI state rides across the resync —
+      // the open editor keeps its mode, text and error on the fresh row.
+      if (target && openRuleOld) {
+        target._jsonMode = openRuleOld._jsonMode;
+        target._jsonText = openRuleOld._jsonText;
+        target._jsonError = openRuleOld._jsonError;
+      }
     } catch (e) {
       // quiet — the next manual save's _loadState() re-syncs everything
     }
@@ -1258,10 +1273,43 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     return html;
   }
 
+  // v0.10.0: form/JSON mode segment — UI-only state on the rule row
+  // (_jsonMode/_jsonText/_jsonError are never saved: ruleToSave drops them).
+  _ruleModeSeg(active, gi, ri) {
+    const btn = (mode, label) =>
+      `<button type="button" class="seg-b${active === mode ? " on" : ""}" data-act="r-jsonmode" data-mode="${mode}" data-gi="${gi}" data-i="${ri}">${label}</button>`;
+    return btn("form", "表單") + btn("json", "JSON");
+  }
+
+  // v0.10.0: JSON editing mode — the rule's save payload as editable JSON.
+  // Valid text applies to the staged rule on every keystroke (last valid
+  // wins); invalid text shows an inline error and leaves the rule untouched.
+  _renderRuleJsonEditor(g, gi, r, ri) {
+    let html = `<div class="sub">`;
+    html += `<div class="row" style="align-items:center">
+      <span class="seg" title="編輯模式：表單或 JSON——JSON 內容有效時即時套用；儲存仍經伺服器驗證">${this._ruleModeSeg("json", gi, ri)}</span>
+      <span class="muted">直接編輯規則 JSON——有效時即時套用，無效時保留上一次有效內容</span>
+      <span style="flex:1"></span>
+      <button data-act="r-json-reload" data-gi="${gi}" data-i="${ri}" class="btn sec" title="放棄 JSON 編輯，重新載入目前規則內容">重載目前規則</button>
+    </div>`;
+    html += `<div class="row" style="display:block">
+      <textarea class="json-area" data-act="r-json" data-gi="${gi}" data-i="${ri}" spellcheck="false" autocomplete="off">${esc(r._jsonText || "")}</textarea>
+      <span class="field-err" data-jerr${r._jsonError ? "" : " style=\"display:none\""}>⚠ ${esc(r._jsonError || "")}</span>
+    </div>`;
+    html += `</div>`;
+    return html;
+  }
+
   _renderRuleEditor(g, gi, r, ri) {
+    if (r._jsonMode) return this._renderRuleJsonEditor(g, gi, r, ri);
     const thOpts = thresholdSelectOptions(
       this._staged.thresholds.filter((t) => !t.adopted));
     let html = `<div class="sub">`;
+    // v0.10.0: mode segment row (form mode is the default).
+    html += `<div class="row" style="align-items:center">
+      <span class="seg" title="編輯模式：表單或 JSON——JSON 內容有效時即時套用；儲存仍經伺服器驗證">${this._ruleModeSeg("form", gi, ri)}</span>
+      <span style="flex:1"></span>
+    </div>`;
     // --- rule header fields
     const headErrs = this._errsAt((e) => e.gi === gi && e.ri === ri && e.scope === "rule");
     html += `<div class="row${headErrs ? " invalid" : ""}">
@@ -2112,6 +2160,59 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
               a._tmode = "entity";
             }
             this._markDirty();
+          });
+          break;
+        // ---- v0.10.0 JSON editing mode ----
+        case "r-jsonmode":
+          node.addEventListener("click", () => {
+            const r = R(node);
+            if (!r) return;
+            const mode = node.getAttribute("data-mode");
+            if (mode === "json" && !r._jsonMode) {
+              // Entering JSON mode: snapshot the rule's save payload.
+              // Pure view-state switch — content unchanged, so no dirty.
+              r._jsonMode = true;
+              r._jsonText = ruleToJsonText(r);
+              r._jsonError = "";
+              this._render();
+            } else if (mode === "form" && r._jsonMode) {
+              if (r._jsonError) return; // hold: the error hint is on screen
+              r._jsonMode = false;
+              r._jsonText = "";
+              r._jsonError = "";
+              this._render();
+            }
+          });
+          break;
+        case "r-json-reload":
+          node.addEventListener("click", () => {
+            const r = R(node);
+            if (!r) return;
+            r._jsonText = ruleToJsonText(r);
+            r._jsonError = "";
+            this._render();
+          });
+          break;
+        case "r-json":
+          node.addEventListener("input", () => {
+            const r = R(node);
+            if (!r) return;
+            r._jsonText = node.value;
+            const res = ruleFromJson(r, node.value);
+            const hint = this._el.querySelector("[data-jerr]");
+            if (res.ok) {
+              Object.assign(r, res.rule);
+              r._jsonError = "";
+              if (hint) { hint.textContent = ""; hint.style.display = "none"; }
+              // Quiet dirty + auto-save arm — no re-render, the textarea
+              // keeps focus and caret (same contract as v0.7.2 inputs).
+              noRerenderInput();
+            } else {
+              r._jsonError = res.error;
+              if (hint) { hint.textContent = `⚠ ${res.error}`; hint.style.display = ""; }
+              // The staged rule keeps the last valid state; no auto-save is
+              // armed for broken text (nothing new to save until it parses).
+            }
           });
           break;
         case "pick-entry":

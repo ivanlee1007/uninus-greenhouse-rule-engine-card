@@ -478,6 +478,11 @@ export function duplicateRule(rule) {
   const c = structuredClone(rule && typeof rule === "object" ? rule : {});
   c.id = "";
   c._seq = nextSeq();
+  // v0.10.0: the copy opens in FORM mode — JSON editing-mode UI state (and
+  // any text carrying the original's id) must not ride along.
+  c._jsonMode = false;
+  c._jsonText = "";
+  c._jsonError = "";
   return c;
 }
 
@@ -513,6 +518,36 @@ export function ruleFromWs(raw) {
     _open: false,
     _seq: nextSeq(),
   };
+}
+
+/** Staged rule → JSON text for the JSON editing mode (v0.10.0): the very
+ *  save payload the server receives — what you see is what gets saved.
+ *  UI-only fields (_seq/_open/…) never appear; ruleToSave drops them. */
+export function ruleToJsonText(rule) {
+  return JSON.stringify(ruleToSave(rule), null, 2);
+}
+
+/** JSON text → staged rule row (v0.10.0 JSON editing mode).
+ *
+ *  The parsed object passes through ruleFromWs, so the editor state stays
+ *  whitelisted: unknown or UI-only keys in the text never reach staged
+ *  state. The row's _seq is preserved so the open editor and event
+ *  delegation keep pointing at the same row after the merge. Returns
+ *  {ok:true, rule} on success, {ok:false, error} on syntax or shape
+ *  failure — the caller keeps the last valid rule when ok is false. */
+export function ruleFromJson(rule, text) {
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (e) {
+    return {ok: false, error: `JSON 語法錯誤：${e && e.message ? e.message : e}`};
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return {ok: false, error: "JSON 必須是規則物件（{…}），不接受陣列或純量"};
+  }
+  const fresh = ruleFromWs(parsed);
+  if (rule && rule._seq !== undefined) fresh._seq = rule._seq;
+  return {ok: true, rule: fresh};
 }
 
 /** WS group payload (groups_list row, incl. runtime/matched maps) → editor row. */
