@@ -314,6 +314,9 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._ioScope = "all"; // "all" | "one" | "custom"
     this._ioGroup = "";
     this._ioCustomIds = [];
+    // v0.12.1: sticky paste-box content — the preview re-render must not
+    // wipe what the user pasted (warnings often ask for a fix-and-retry).
+    this._ioPasteText = "";
     this._ioThresholdMode = "referenced"; // "all" | "referenced" | "none"
     this._picker = null; // {kind, gi, ri, j, t, query, domain}
     this._manualEnt = null; // field key currently in manual entity_id input mode
@@ -1866,7 +1869,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     // paste defaults to MERGE so the quick path is never destructive.
     html += `<div class="row" style="display:block">
       <span class="muted">或貼上 JSON（引擎匯出封裝）——按「預覽匯入（貼上）」後選擇方式；貼上預設「合併」，保留現有群組。</span>
-      <textarea class="json-area" data-act="io-paste" style="min-height:110px" spellcheck="false" placeholder="貼上引擎匯出封裝 JSON…"></textarea>
+      <textarea class="json-area" data-act="io-paste" style="min-height:110px" spellcheck="false" placeholder="貼上引擎匯出封裝 JSON…">${esc(this._ioPasteText || "")}</textarea>
       <div><button data-act="io-paste-go" class="btn sec">預覽匯入（貼上）</button></div>
     </div>`;
     const imp = this._ioImport;
@@ -2003,6 +2006,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       const mode = imp.mode || "replace";
       this._ioImport = null;
       this._ioOpen = false;
+      this._ioPasteText = ""; // v0.12.1: successful import clears the box
       await this._loadState();
       this._notice = mode === "merge"
         ? `已合併匯入：${imp.groups} 群組・${imp.thresholds} 門檻值（依 id 新增或覆蓋，其餘保留）。`
@@ -2906,6 +2910,9 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           node.addEventListener("click", () => {
             const ta = this._el.querySelector('[data-act="io-paste"]');
             const text = ta ? String(ta.value || "").trim() : "";
+            // v0.12.1: keep the pasted text sticky across the preview
+            // re-render (and on parse failure, so it can be fixed in place).
+            this._ioPasteText = text;
             if (!text) {
               this._notice = "請先貼上要匯入的 JSON。";
               this._render();
