@@ -123,6 +123,10 @@ const STYLES = `
   .rc .muted { opacity: .72; font-size: 12px; }
   .rc .err { color: #ff8a80; font-size: 12px; margin: 4px 10px; }
   .rc .ok { color: #93d69a; font-size: 12px; margin: 4px 10px; }
+  .rc .storage-alert { border: 1px solid #8a2f2f; background: #2a1518; border-radius: 8px; margin: 6px 10px; padding: 8px 10px; font-size: 12.5px; }
+  .rc .storage-alert strong { color: #ff9d9d; }
+  .rc .storage-alert ul { margin: 6px 0 6px 18px; padding: 0; }
+  .rc .storage-alert li { margin: 2px 0; }
   .rc .vsum { border: 1px solid #8a2f2f; background: #2a1518; border-radius: 8px; margin: 6px 10px; font-size: 12.5px; }
   .rc .vsum summary { cursor: pointer; padding: 7px 10px; color: #ff9d9d; font-weight: 600; list-style: none; }
   .rc .vsum summary::-webkit-details-marker { display: none; }
@@ -308,6 +312,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._showValidation = false;
     this._scrollTo = null;
     this._notice = "";
+    this._storageHealth = null; // v0.4.3 storage_health view (null = old backend)
     this._loading = true;
     this._sensorQuery = "";
     this._tplKey = TEMPLATES[0].key;
@@ -373,7 +378,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._loading = true;
     this._render();
     try {
-      const [gl, recRes, regRes, demRes, egRes] = await Promise.all([
+      const [gl, recRes, regRes, demRes, egRes, shRes] = await Promise.all([
         this._hass.connection.sendMessagePromise({ type: D + "groups_list", entry_id: entryId }),
         this._hass.connection
           .sendMessagePromise({ type: D + "records_list", entry_id: entryId, limit: 100 })
@@ -389,7 +394,13 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         this._hass.connection
           .sendMessagePromise({ type: D + "entity_groups_list", entry_id: entryId })
           .catch(() => ({ entity_groups: [] })),
+        // Storage health (backend v0.4.3): pre-v0.4.3 backends lack the
+        // command — null keeps the card banner-less (no old-backend regression).
+        this._hass.connection
+          .sendMessagePromise({ type: D + "storage_health", entry_id: entryId })
+          .catch(() => null),
       ]);
+      this._storageHealth = shRes || null;
       this._records = recRes.records || [];
       this._demands = demRes.demands || [];
       this._staged = {
@@ -697,6 +708,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       parts.push(`<div class="${okNotice.test(this._notice) ? "ok" : "err"}">${esc(this._notice)}</div>`);
     }
     parts.push(this._renderValidationSummary());
+    parts.push(this._renderStorageAlert());
     if (this._ioOpen) parts.push(this._renderIoPanel());
     parts.push(`<div class="tabs">`);
     TABS.forEach(([key, label]) => {
@@ -736,6 +748,29 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       }
       this._refocus = null;
     }
+  }
+
+  _renderStorageAlert() {
+    const h = this._storageHealth;
+    if (!h || (!h.degraded && !(h.parse_issues || []).length)) return "";
+    const issues = h.parse_issues || [];
+    const summary = issues.length
+      ? `引擎載入儲存檔時跳過 ${issues.length} 筆異常列（如下）——目前畫面可能不完整，且所有寫入已凍結以保護磁碟上的原始資料。`
+      : "儲存檔載入失敗——引擎以空狀態啟動，所有寫入已凍結以保護磁碟上的原始資料。";
+    const shown = issues.slice(0, 3).map((t) => `<li>${esc(t)}</li>`).join("");
+    const more =
+      issues.length > 3 ? `<li class="muted">…另有 ${issues.length - 3} 筆</li>` : "";
+    return (
+      `<div class="storage-alert">` +
+      `<strong>⚠ 儲存載入異常（升級安全鏈）</strong>` +
+      `<div>${summary}</div>` +
+      (shown ? `<ul>${shown}${more}</ul>` : "") +
+      (h.quarantine_path
+        ? `<div class="muted">原始檔隔離副本：${esc(h.quarantine_path)}</div>`
+        : "") +
+      `<div class="muted">請管理員檢查並修復儲存檔後重啟 HA；或經 WS 指令 storage_reset（confirm: RESET-STORAGE）明確解凍——解凍後下次儲存將覆蓋舊檔。</div>` +
+      `</div>`
+    );
   }
 
   _renderValidationSummary() {
