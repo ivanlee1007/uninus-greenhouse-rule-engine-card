@@ -670,39 +670,6 @@ export function summarizeValidation(detailed) {
   return [...byKey.values()].sort((a, b) => b.count - a.count);
 }
 
-// ---------------------------------------------------------- entity picker
-
-export const SENSOR_PICKER_DOMAINS = ["sensor", "input_number", "input_boolean", "input_select", "binary_sensor"];
-export const ACT_PICKER_DOMAINS = ["cover", "switch", "input_boolean", "fan", "light"];
-
-/** Entity candidates for the picker: filter by domain set, match the
- *  query against entity_id AND friendly_name (the old datalist matched
- *  only the id, so similar ids like ..._bei_1 / ..._bei_2 were
- *  indistinguishable). Sorted by friendly name, then id. */
-export function entityCandidates(states, domains, query) {
-  const allowed = new Set(domains || []);
-  const q = String(query || "").trim().toLowerCase();
-  const out = [];
-  for (const [key, s] of Object.entries(states || {})) {
-    if (!s || typeof s !== "object") continue;
-    const entityId = s.entity_id || key;
-    if (!entityId) continue;
-    const domain = String(entityId).split(".")[0];
-    if (allowed.size && !allowed.has(domain)) continue;
-    const name = (s.attributes && s.attributes.friendly_name) || entityId;
-    if (q && !String(entityId).toLowerCase().includes(q) && !String(name).toLowerCase().includes(q)) continue;
-    out.push({
-      id: entityId,
-      name: String(name),
-      domain,
-      state: s.state,
-      unit: (s.attributes && s.attributes.unit_of_measurement) || "",
-    });
-  }
-  out.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
-  return out;
-}
-
 // ------------------------------------------------------- dry-run + records
 
 function targetText(c) {

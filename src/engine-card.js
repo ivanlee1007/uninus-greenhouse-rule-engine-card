@@ -60,7 +60,6 @@ import {
   thresholdSelectOptions,
   thresholdToSave,
   validateStagedDetailed, summarizeValidation,
-  entityCandidates, SENSOR_PICKER_DOMAINS, ACT_PICKER_DOMAINS,
 } from "./engine-model.js";
 
 const DOM = "uninus_greenhouse_rule_engine";
@@ -121,24 +120,6 @@ const STYLES = `
   .rc tr.tr-invalid td { box-shadow: inset 3px 0 0 #b71c1c; }
   .rc tr.tr-invalid td.nm { color: #ff9d9d; }
   .rc .row.invalid { outline: 1px solid #8a2f2f; border-radius: 6px; }
-  .rc .ep-wrap { display: inline-flex; align-items: center; gap: 0; }
-  .rc .ep-wrap input { border-top-right-radius: 0; border-bottom-right-radius: 0; }
-  .rc .ep-btn { padding: 4px 7px; border: 1px solid var(--divider-color, #4a505c); border-left: 0; border-radius: 0 6px 6px 0; background: var(--secondary-background-color, #262b33); cursor: pointer; color: var(--secondary-text-color, #9fb0c0); font-size: 12px; }
-  .rc .ep-btn:hover { color: var(--primary-color, #6db3f2); }
-  .rc .ep-backdrop { position: fixed; inset: 0; z-index: 998; background: transparent; }
-  .rc .ep-pop { position: fixed; z-index: 999; width: 380px; max-width: calc(100vw - 24px); max-height: 340px; display: flex; flex-direction: column; background: var(--card-background-color, #1c222b); border: 1px solid var(--divider-color, #4a505c); border-radius: 8px; box-shadow: 0 8px 28px rgba(0,0,0,.45); overflow: hidden; }
-  .rc .ep-search { margin: 8px; padding: 6px 8px; }
-  .rc .ep-chips { display: flex; gap: 4px; flex-wrap: wrap; padding: 0 8px 8px; }
-  .rc .ep-chip { padding: 2px 8px; border: 1px solid var(--divider-color, #4a505c); border-radius: 10px; background: transparent; color: var(--secondary-text-color, #9fb0c0); font-size: 12px; cursor: pointer; }
-  .rc .ep-chip.on { background: var(--primary-color, #1f6feb); color: #fff; border-color: var(--primary-color, #1f6feb); }
-  .rc .ep-list { overflow-y: auto; }
-  .rc .ep-row { display: flex; gap: 8px; align-items: baseline; width: 100%; text-align: left; padding: 6px 10px; border: 0; border-top: 1px solid var(--divider-color, #2c313a); background: transparent; cursor: pointer; font-size: 13px; }
-  .rc .ep-row:hover { background: var(--secondary-background-color, #262b33); }
-  .rc .ep-row.current { background: var(--primary-background-color, #10161d); box-shadow: inset 3px 0 0 var(--primary-color, #1f6feb); }
-  .rc .ep-row .ep-nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .rc .ep-row .ep-id { color: var(--secondary-text-color, #7d8b99); font-size: 11px; font-family: ui-monospace, monospace; }
-  .rc .ep-row .ep-state { color: var(--secondary-text-color, #9fb0c0); font-size: 12px; white-space: nowrap; }
-  .rc .ep-empty { padding: 10px; color: var(--secondary-text-color, #7d8b99); font-size: 12px; }
   .rc label.ck { display: flex; gap: 4px; align-items: center; font-size: 13px; }
   .rc .doc { padding: 8px 12px; font-size: 13px; }
   .rc .doc li { margin: 4px 0; }
@@ -219,7 +200,6 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._ioGroup = "";
     this._ioCustomIds = [];
     this._ioThresholdMode = "referenced"; // "all" | "referenced" | "none"
-    this._picker = null; // {kind, gi, ri, j, t, query, domain}
     this._refocus = null; // "q" | "sq"
     this._validation = [];
     this._showValidation = false;
@@ -531,7 +511,6 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
 
   // ------------------------------------------------------------------ render
   _render() {
-    this._closePicker();
     if (!this._el) return;
     if (this._loading) {
       this._el.innerHTML = `<div class="rc"><h2>溫室規則引擎</h2><div class="muted">載入中…</div></div>`;
@@ -908,7 +887,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       html += `<div class="row${condErrs ? " invalid" : ""}">
         <select data-act="c-kind" data-gi="${gi}" data-i="${ri}" data-j="${j}">${CONDITION_KINDS.map((k) => `<option value="${k}"${c.kind === k ? " selected" : ""}>${esc(CONDITION_LABELS[k] || k)}</option>`).join("")}</select>
         <span class="muted">感測器</span>
-        <span class="ep-wrap"><input class="txt" data-act="c-sensor" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(c.sensor)}" placeholder="entity_id"><button type="button" class="ep-btn" data-act="ep-open" data-kind="sensor" data-gi="${gi}" data-i="${ri}" data-j="${j}" title="選擇感測器（可依名稱搜尋）">▾</button></span>`;
+        <input class="txt" data-act="c-sensor" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(c.sensor)}" list="ec-entities" placeholder="entity_id">`;
       if (c.kind === "band") {
         html += `<select data-act="c-zone" data-gi="${gi}" data-i="${ri}" data-j="${j}">${BAND_ZONES.map((z) => `<option value="${z}"${c.zone === z ? " selected" : ""}>${esc(BAND_ZONE_LABELS[z] || z)}</option>`).join("")}</select>`;
         html += this._targetEditor("low", c.low, gi, ri, j, thOpts);
@@ -931,7 +910,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         <span class="muted">#${j + 1}</span>
         <select data-act="a-kind" data-gi="${gi}" data-i="${ri}" data-j="${j}">${ACTION_KINDS.map((k) => `<option value="${k}"${a.kind === k ? " selected" : ""}>${esc(ACTION_LABELS[k] || k)}</option>`).join("")}</select>`;
       if (ACTUATION_KINDS.includes(a.kind)) {
-        html += `<span class="ep-wrap"><input class="txt" data-act="a-target" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(a.target)}" placeholder="目標 entity"><button type="button" class="ep-btn" data-act="ep-open" data-kind="act" data-gi="${gi}" data-i="${ri}" data-j="${j}" title="選擇目標（可依名稱搜尋）">▾</button></span>`;
+        html += `<input class="txt" data-act="a-target" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(a.target)}" list="ec-act" placeholder="目標 entity">`;
         if (a.kind === "cover_set_position") {
           html += `<span class="muted">位置</span><input class="num" type="number" min="0" max="100" data-act="a-pos" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc((a.data || {}).position ?? "")}">`;
         }
@@ -970,7 +949,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         .map((o) => `<option value="${esc(o.value)}"${o.value === tgt.threshold_id ? " selected" : ""}>${esc(o.label)}</option>`)
         .join("")}</select>`;
     } else if (tgt.source === "entity") {
-      html += `<span class="ep-wrap"><input class="txt" data-act="c-ent" data-t="${key}" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(tgt.entity)}" placeholder="entity_id"><button type="button" class="ep-btn" data-act="ep-open" data-kind="ent" data-t="${key}" data-gi="${gi}" data-i="${ri}" data-j="${j}" title="選擇 entity（可依名稱搜尋）">▾</button></span>`;
+      html += `<input class="txt" data-act="c-ent" data-t="${key}" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(tgt.entity)}" list="ec-entities" placeholder="entity_id">`;
     } else {
       html += `<input class="txt" data-act="c-val" data-t="${key}" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(tgt.value)}" placeholder="值（數字或字串）">`;
     }
@@ -1335,24 +1314,6 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           });
           break;
         }
-        case "ep-open":
-          node.addEventListener("click", () => {
-            const key = `${node.getAttribute("data-kind")}:${node.getAttribute("data-gi")}:${node.getAttribute("data-i")}:${node.getAttribute("data-j")}:${node.getAttribute("data-t") || ""}`;
-            if (this._picker && `${this._picker.kind}:${this._picker.gi}:${this._picker.ri}:${this._picker.j}:${this._picker.t || ""}` === key) {
-              this._closePicker();
-              return;
-            }
-            this._picker = {
-              kind: node.getAttribute("data-kind"),
-              gi: Number(node.getAttribute("data-gi")),
-              ri: Number(node.getAttribute("data-i")),
-              j: Number(node.getAttribute("data-j")),
-              t: node.getAttribute("data-t") || "",
-              query: "", domain: "all",
-            };
-            this._renderPicker();
-          });
-          break;
         case "pick-entry":
           node.addEventListener("change", () => {
             this._config = {...this._config, entry_id: node.value};
@@ -1816,103 +1777,23 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           break;
       }
     });
-  }
-
-  _closePicker() {
-    this._picker = null;
-    this.shadowRoot.querySelectorAll(".ep-backdrop, .ep-pop").forEach((n) => n.remove());
-  }
-
-  _pickerCurrentValue() {
-    const p = this._picker;
-    if (!p) return "";
-    const g = this._staged.groups[p.gi];
-    if (!g) return "";
-    const r = g.rules[p.ri];
-    if (!r) return "";
-    if (p.kind === "sensor") return r.conditions.children[p.j]?.sensor || "";
-    if (p.kind === "ent") {
-      const slot = p.t === "low" ? "low" : p.t === "high" ? "high" : "target";
-      return r.conditions.children[p.j]?.[slot]?.entity || "";
+    // datalists: all entities (sensors/targets) + actuation targets
+    if (this._hass && !root.querySelector("datalist#ec-entities")) {
+      const states = Object.values(this._hass.states || {});
+      const all = states.map((s) => s.entity_id).sort();
+      const act = states
+        .map((s) => s.entity_id)
+        .filter((id) => /^(cover|switch|input_boolean|fan|light)\./.test(id))
+        .sort();
+      const dl = document.createElement("datalist");
+      dl.id = "ec-entities";
+      dl.innerHTML = all.map((id) => `<option value="${esc(id)}">`).join("");
+      root.appendChild(dl);
+      const dl2 = document.createElement("datalist");
+      dl2.id = "ec-act";
+      dl2.innerHTML = act.map((id) => `<option value="${esc(id)}">`).join("");
+      root.appendChild(dl2);
     }
-    return r.actions[p.j]?.target || "";
-  }
-
-  _renderPicker() {
-    this.shadowRoot.querySelectorAll(".ep-backdrop, .ep-pop").forEach((n) => n.remove());
-    const p = this._picker;
-    if (!p) return;
-    const anchor = this._el.querySelector(
-      `[data-act="ep-open"][data-kind="${p.kind}"][data-gi="${p.gi}"][data-i="${p.ri}"][data-j="${p.j}"]${p.t ? `[data-t="${p.t}"]` : ""}`);
-    if (!anchor) return;
-    const rect = anchor.getBoundingClientRect();
-    const domains = p.kind === "act" ? ACT_PICKER_DOMAINS : SENSOR_PICKER_DOMAINS;
-    const all = entityCandidates(this._hass?.states || {}, domains, "");
-    const present = [...new Set(all.map((c) => c.domain))].sort();
-    const backdrop = document.createElement("div");
-    backdrop.className = "ep-backdrop";
-    backdrop.addEventListener("click", () => this._closePicker());
-    const pop = document.createElement("div");
-    pop.className = "ep-pop";
-    const top = rect.bottom + 340 > window.innerHeight ? Math.max(8, rect.top - 344) : rect.bottom + 4;
-    pop.style.top = top + "px";
-    pop.style.left = Math.min(rect.left, window.innerWidth - 392) + "px";
-    const chips = ["all", ...present].map((d) =>
-      `<button type="button" class="ep-chip${p.domain === d ? " on" : ""}" data-ep-domain="${d}">${d === "all" ? "全部" : d}</button>`).join("");
-    pop.innerHTML = `<input class="ep-search" data-ep="search" placeholder="搜尋名稱或 entity_id…" value="${esc(p.query)}">
-      <div class="ep-chips">${chips}</div><div class="ep-list"></div>`;
-    this.shadowRoot.appendChild(backdrop);
-    this.shadowRoot.appendChild(pop);
-    const search = pop.querySelector('[data-ep="search"]');
-    search.addEventListener("input", () => { p.query = search.value; this._renderPickerList(pop); });
-    search.addEventListener("keydown", (ev) => { if (ev.key === "Escape") this._closePicker(); });
-    pop.querySelectorAll("[data-ep-domain]").forEach((btn) =>
-      btn.addEventListener("click", () => { p.domain = btn.getAttribute("data-ep-domain"); this._renderPicker(); }));
-    this._renderPickerList(pop);
-    search.focus();
-    search.setSelectionRange(search.value.length, search.value.length);
-  }
-
-  _renderPickerList(pop) {
-    const p = this._picker;
-    const listEl = pop.querySelector(".ep-list");
-    if (!p || !listEl) return;
-    const domains = p.kind === "act" ? ACT_PICKER_DOMAINS : SENSOR_PICKER_DOMAINS;
-    let cands = entityCandidates(this._hass?.states || {}, domains, p.query);
-    if (p.domain && p.domain !== "all") cands = cands.filter((c) => c.domain === p.domain);
-    const current = this._pickerCurrentValue();
-    const shown = cands.slice(0, 200);
-    listEl.innerHTML = shown.length
-      ? shown.map((c) =>
-          `<button type="button" class="ep-row${c.id === current ? " current" : ""}" data-ep-pick="${esc(c.id)}">
-            <span class="ep-nm">${esc(c.name)}</span><span class="ep-id">${esc(c.id)}</span>
-            <span class="ep-state">${esc(c.state == null ? "" : c.state)}${c.unit ? " " + esc(c.unit) : ""}</span></button>`).join("")
-        + (cands.length > shown.length ? `<div class="ep-empty">還有 ${cands.length - shown.length} 個——請縮小搜尋範圍。</div>` : "")
-      : `<div class="ep-empty">沒有符合的 entity——可直接在輸入框手填 entity_id。</div>`;
-    listEl.querySelectorAll("[data-ep-pick]").forEach((row) =>
-      row.addEventListener("click", () => this._pickerPick(row.getAttribute("data-ep-pick"))));
-  }
-
-  _pickerPick(id) {
-    const p = this._picker;
-    if (!p) return;
-    const g = this._staged.groups[p.gi];
-    const r = g?.rules[p.ri];
-    if (r) {
-      if (p.kind === "sensor") r.conditions.children[p.j].sensor = id;
-      else if (p.kind === "ent") {
-        const slot = p.t === "low" ? "low" : p.t === "high" ? "high" : "target";
-        r.conditions.children[p.j][slot].entity = id;
-      } else r.actions[p.j].target = id;
-    }
-    const act = p.kind === "sensor" ? "c-sensor" : p.kind === "ent" ? "c-ent" : "a-target";
-    const input = this._el.querySelector(
-      `[data-act="${act}"][data-gi="${p.gi}"][data-i="${p.ri}"][data-j="${p.j}"]${p.t && p.kind === "ent" ? `[data-t="${p.t}"]` : ""}`);
-    if (input) input.value = id;
-    this._dirty = true;
-    const sv = this._el.querySelector('[data-act="save"]');
-    if (sv) sv.textContent = "儲存 ●";
-    this._closePicker();
   }
 
   _dispatchConfig() {
