@@ -27,7 +27,7 @@ test("config: normalize + stub", () => {
   const d = normalizeCardConfig(null);
   assert.equal(d.type, CARD_TYPE);
   assert.equal(d.entry_id, "");
-  assert.equal(getStubCardConfig().type, CARD_TYPE);
+  assert.deepEqual(Object.keys(getStubCardConfig()), []); // stub must not carry a `type` (HA supplies the prefixed one)
   assert.equal(WS_PREFIX, "uninus_greenhouse_rule_engine/");
 });
 

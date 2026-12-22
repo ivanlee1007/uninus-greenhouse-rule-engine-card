@@ -122,8 +122,13 @@ export function normalizeCardConfig(config) {
   };
 }
 
+// Official HA convention: the stub must NOT carry a `type` —
+// getCardStubConfig() starts from {type: 'custom:<tag>'} (it prepends the
+// prefix itself) and spreads this stub over it, so an unprefixed `type`
+// here would overwrite the correct prefixed type and the picked config
+// would fail Lovelace validation ("Unknown type").
 export function getStubCardConfig() {
-  return {type: CARD_TYPE};
+  return {};
 }
 
 // ---------------------------------------------------------------- factories
