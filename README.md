@@ -26,6 +26,11 @@ npm test           # node --test（model 層單元測試）
 npm run build      # → uninus-greenhouse-rule-engine-card.js
 ```
 
+版本 0.5.2 — 實機三缺陷修復（2026-12-22）：(1) 規則列動作欄：群組 action 顯示「▦ 群組別名」
+（原本空白——只認 target）；(2) 群組 picker 定位：改於內容渲染後量測實際彈層高度——舊固定
+POP_H 翻轉啟發式在錨點位於視窗下緣時把短彈層送到數百 px 上方；(3) 拖曳排序：
+dragover 不再全量 re-render（DOM 重建摧毀被拖節點→Chrome 取消拖曳→drop 永不觸發），
+改就地 drag-over 指示 class、dragend 清除。使用者實機回測發現並修復。
 版本 0.5.1 — 實體／群組切換死路修復（2026-12-22）：點「群組」後 UI 模式原自 a.group 推導，
 尚未選群組時 a.group 為空→切換停在「實體」、群組 picker 無可達（死路）。加 UI-only _tmode
 欄位（儲存時忽略；自後端載入時自 group 推導、舊資料相容）。Phase E 實機驗證發現並修復。

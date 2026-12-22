@@ -163,6 +163,7 @@ const STYLES = `
     .eg-mem .ep-x:hover { opacity: 1; }
     .ep-selmark { width: 18px; flex: none; text-align: center; font-weight: 700; color: var(--primary-color, #03a9f4); }
     .ep-manual-in { flex: 1; min-width: 120px; border: 1px solid rgba(127,127,127,.4); border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 12px; padding: 3px 8px; }
+    tr.drag-over > td { box-shadow: inset 0 2px 0 0 var(--primary-color, #03a9f4); }
   .ep-list { overflow-y: auto; max-height: 330px; }
   .ep-gh { position: sticky; top: 0; background: var(--secondary-background-color, #262b33);
     color: var(--secondary-text-color, #9fb0c0); font-size: 11px; padding: 3px 12px; letter-spacing: .5px;
@@ -628,8 +629,15 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
   }
   _onDragOver(gi, index, ev) {
     ev.preventDefault();
-    if (this._dragGroup === gi) this._dragOver = index;
-    this._render();
+    if (this._dragGroup !== gi) return;
+    if (this._dragOver === index) return;
+    this._dragOver = index;
+    // In-place indicator ONLY — a full _render() here destroys the node being
+    // dragged and Chrome cancels the drag (drop never fires; user report
+    // v0.5.1). The indicator class is cleared on drop/dragend.
+    this._el.querySelectorAll(`[data-act="rule-head"][data-gi="${gi}"]`).forEach((tr) => {
+      tr.classList.toggle("drag-over", Number(tr.getAttribute("data-i")) === index);
+    });
   }
   _onDrop(gi, index, ev) {
     ev.preventDefault();
@@ -845,6 +853,14 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     return "svc";
   }
 
+  _egName(gid) {
+    const g = (this._staged.entityGroups || []).find(
+      (x) => String((x || {}).id || "") === String(gid || ""));
+    if (!g) return `⚠ ${gid}`;
+    const n = normalizeEntityGroup(g);
+    return n.name || n.id;
+  }
+
   _actBadges(r) {
     const acts = r.actions || [];
     if (!acts.length) return `<span class="audit">—</span>`;
@@ -854,9 +870,11 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         const recOnly =
           ACTUATION_KINDS.includes(a.kind) && !this._actuation
             ? `<span class="audit">僅記錄</span>`
-            : ACTUATION_KINDS.includes(a.kind) && a.target
-              ? this._entLabel(a.target)
-              : `<span class="audit">${esc(a.target || a.service || a.event_type || "")}</span>`;
+            : ACTUATION_KINDS.includes(a.kind) && a.group
+              ? `<span class="audit">▦ ${esc(this._egName(a.group))}</span>`
+              : ACTUATION_KINDS.includes(a.kind) && a.target
+                ? this._entLabel(a.target)
+                : `<span class="audit">${esc(a.target || a.service || a.event_type || "")}</span>`;
         return `<span class="badge ${this._badgeClass(a.kind)}">${esc(lbl)}</span>${recOnly}`;
       })
       .join(" ");
@@ -1869,6 +1887,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           node.addEventListener("drop", (ev) => this._onDrop(gi, i, ev));
           node.addEventListener("dragend", () => {
             this._dragFrom = null; this._dragOver = null; this._dragGroup = null;
+            this._el.querySelectorAll(".drag-over").forEach((tr) => tr.classList.remove("drag-over"));
           });
           break;
         }
@@ -2308,10 +2327,6 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     backdrop.addEventListener("click", () => this._closePicker());
     const pop = document.createElement("div");
     pop.className = "ep-pop";
-    const POP_H = 440;
-    const top = rect.bottom + POP_H > window.innerHeight ? Math.max(8, rect.top - POP_H - 4) : rect.bottom + 4;
-    pop.style.top = top + "px";
-    pop.style.left = Math.min(rect.left, window.innerWidth - 442) + "px";
     const chipHtml = (d, n, label) =>
       `<button type="button" class="ep-chip${p.domain === d ? " on" : ""}" data-ep-domain="${esc(d)}">${esc(label)} ${n}</button>`;
     const chips = [];
@@ -2378,6 +2393,16 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     const egCommit = pop.querySelector('[data-ep="eg-commit"]');
     if (egCommit) egCommit.addEventListener("click", () => this._commitEgMembers());
     this._renderPickerList(pop);
+    // Position AFTER the content exists: measure the real popup height — the
+    // group picker is far shorter than the entity list, and the old fixed
+    // POP_H flip heuristic sent it hundreds of px above its anchor whenever
+    // the anchor sat in the viewport's bottom band (user report v0.5.1).
+    const popH = pop.offsetHeight || 440;
+    const top = rect.bottom + popH + 8 > window.innerHeight
+      ? Math.max(8, rect.top - popH - 4)
+      : rect.bottom + 4;
+    pop.style.top = top + "px";
+    pop.style.left = Math.min(rect.left, window.innerWidth - 442) + "px";
     search.focus();
     search.setSelectionRange(search.value.length, search.value.length);
   }
