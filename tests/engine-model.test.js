@@ -915,20 +915,29 @@ test("json mode: invalid text is rejected, shape-guarded", () => {
 test("json mode: shape guard rejects envelope/group/field-less payloads", () => {
   // v0.11.1: the user's field report — pasting the full export envelope
   // into the per-rule JSON editor used to silently produce an empty rule.
+  // v0.13.0: rejections carry kind (+payload) so the card can hand
+  // envelope/group pastes over to the import panel.
   const rule = emptyRule();
   const env = ruleFromJson(rule, JSON.stringify({
     format: "uninus_greenhouse_rule_engine.rules", version: 1,
     groups: [], thresholds: [],
   }));
   assert.equal(env.ok, false);
+  assert.equal(env.kind, "envelope");
+  assert.ok(env.payload && Array.isArray(env.payload.groups));
   assert.match(env.error, /匯出封裝/);
   assert.match(env.error, /資料/);
   const grp = ruleFromJson(rule, JSON.stringify({id: "g1", name: "G", rules: []}));
   assert.equal(grp.ok, false);
+  assert.equal(grp.kind, "group");
+  assert.ok(grp.payload && Array.isArray(grp.payload.rules));
   assert.match(grp.error, /群組載荷/);
   const none = ruleFromJson(rule, JSON.stringify({foo: 1}));
   assert.equal(none.ok, false);
+  assert.equal(none.kind, "no-fields");
   assert.match(none.error, /規則欄位/);
+  assert.equal(ruleFromJson(rule, "{oops").kind, "syntax");
+  assert.equal(ruleFromJson(rule, "[1,2]").kind, "shape");
   // a real rule (even with nested groups) still passes the guard
   const okRule = ruleFromJson(rule, JSON.stringify({
     name: "R",

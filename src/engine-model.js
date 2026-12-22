@@ -561,28 +561,33 @@ export function ruleFromJson(rule, text) {
   try {
     parsed = JSON.parse(text);
   } catch (e) {
-    return {ok: false, error: `JSON 語法錯誤：${e && e.message ? e.message : e}`};
+    return {ok: false, kind: "syntax", error: `JSON 語法錯誤：${e && e.message ? e.message : e}`};
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return {ok: false, error: "JSON 必須是規則物件（{…}），不接受陣列或純量"};
+    return {ok: false, kind: "shape", error: "JSON 必須是規則物件（{…}），不接受陣列或純量"};
   }
   // v0.11.1 shape guard: this editor takes ONE rule object. Pasting a full
   // export envelope or a group payload used to pass the ruleFromWs whitelist
   // and silently produce an empty rule — no error, no visible effect (the
   // user's field report). Fail loudly and point at the right surface.
+  // v0.13.0: rejections carry `kind` (+ `payload` for the handoff-able
+  // kinds) so the card can route envelope/group pastes to the import panel
+  // instead of leaving a dead-end error.
   if (parsed.format === "uninus_greenhouse_rule_engine.rules" ||
       parsed.version !== undefined ||
       (Array.isArray(parsed.groups) && parsed.thresholds !== undefined)) {
-    return {ok: false, error: "這是引擎匯出封裝（format／version／groups）——此處只接受單條規則物件；整份封裝請到「資料」分頁的「匯出／匯入」區：可貼上或選檔案，選「合併」保留現有群組"};
+    return {ok: false, kind: "envelope", payload: parsed,
+      error: "這是引擎匯出封裝（format／version／groups）——此處只接受單條規則物件；整份封裝請到「資料」分頁的「匯出／匯入」區：可貼上或選檔案，選「合併」保留現有群組"};
   }
   if (Array.isArray(parsed.rules)) {
-    return {ok: false, error: "這是群組載荷（含 rules 陣列）——此處只接受單條規則物件；群組請用「資料」分頁的匯入面板"};
+    return {ok: false, kind: "group", payload: parsed,
+      error: "這是群組載荷（含 rules 陣列）——此處只接受單條規則物件；群組請用「資料」分頁的「匯出／匯入」區"};
   }
   const RULE_KEYS = ["name", "enabled", "trigger", "edge_direction",
     "duration_seconds", "cooldown", "max_runtime_seconds", "source_loss",
     "conditions", "actions", "id"];
   if (!RULE_KEYS.some((k) => parsed[k] !== undefined)) {
-    return {ok: false, error: "JSON 不包含規則欄位（name／conditions／actions…）——請貼上單條規則物件"};
+    return {ok: false, kind: "no-fields", error: "JSON 不包含規則欄位（name／conditions／actions…）——請貼上單條規則物件"};
   }
   const fresh = ruleFromWs(parsed);
   if (rule && rule._seq !== undefined) fresh._seq = rule._seq;

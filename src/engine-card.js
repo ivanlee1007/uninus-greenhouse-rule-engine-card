@@ -2262,6 +2262,24 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
               // Quiet dirty + auto-save arm — no re-render, the textarea
               // keeps focus and caret (same contract as v0.7.2 inputs).
               noRerenderInput();
+            } else if (res.kind === "envelope" || res.kind === "group") {
+              // v0.13.0 auto-handoff: this editor is per-rule, but the
+              // pasted payload is entry-scoped. Instead of a dead-end
+              // error, carry it to the 資料 tab's import panel — pre-filled
+              // in the sticky paste box; group payloads are wrapped into a
+              // valid envelope first. Editor state (open flag, pasted text,
+              // error hint) is preserved for when the user comes back.
+              r._jsonError = res.error;
+              const wrapped = res.kind === "group"
+                ? {format: "uninus_greenhouse_rule_engine.rules", version: 1,
+                   groups: [res.payload], thresholds: []}
+                : res.payload;
+              this._ioPasteText = JSON.stringify(wrapped, null, 2);
+              this._tab = "data";
+              this._notice = res.kind === "group"
+                ? "偵測到群組載荷——已包裝成可匯入的封裝並放入「資料」分頁的貼上框，按「預覽匯入（貼上）」繼續。"
+                : "偵測到匯出封裝——已放入「資料」分頁的貼上框，按「預覽匯入（貼上）」繼續。";
+              this._render();
             } else {
               r._jsonError = res.error;
               if (hint) { hint.textContent = `⚠ ${res.error}`; hint.style.display = ""; }
