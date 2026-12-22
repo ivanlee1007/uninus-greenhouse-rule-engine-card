@@ -743,7 +743,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       `<span class="chip ${this._actuation ? "on" : "ok"}">D5：${this._actuation ? "驅動中" : "純判斷"}</span>`,
       `<label class="ck" title="在 entity 名稱旁顯示 entity_id 附註（個人偏好，存於本瀏覽器）"><input type="checkbox" data-act="ent-detail-id"${this._entOpts && this._entOpts.id ? " checked" : ""}>ID 附註</label>`,
       `<label class="ck" title="在 entity 名稱旁顯示即時狀態徽章（個人偏好，存於本瀏覽器）"><input type="checkbox" data-act="ent-detail-state"${this._entOpts && this._entOpts.state ? " checked" : ""}>狀態徽章</label>`,
-      `<label class="ck" title="自動儲存：編輯後靜置 3 秒自動儲存；驗證錯誤時暫緩並显示→顯示原因（個人偏好，存於本瀏覽器）"><input type="checkbox" data-act="autosave-toggle"${this._autoSaveEnabled() ? " checked" : ""}>自動儲存</label>`,
+      `<label class="ck" title="自動儲存：編輯後靜置 3 秒自動儲存；驗證錯誤時暫緩並顯示原因（個人偏好，存於本瀏覽器）"><input type="checkbox" data-act="autosave-toggle"${this._autoSaveEnabled() ? " checked" : ""}>自動儲存</label>`,
       `<span style="flex:1"></span>`,
       `<button data-act="toggle-d5" class="${this._actuation ? "warn" : "sec"}">${this._actuation ? "關閉驅動" : "開啟驅動"}</button>`,
       `<button data-act="io-toggle" class="btn sec">匯出／匯入</button>`,
