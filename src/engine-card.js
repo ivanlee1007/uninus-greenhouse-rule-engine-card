@@ -1574,7 +1574,9 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
   }
 
   _renderBackupPanel() {
-    if (!this._backupOpen) return "";
+    // v0.9.1: the v0.8 _backupOpen guard was stale (_backupOpen removed in
+    // v0.9.0) — !undefined short-circuited the section to "" and the whole
+    // backup UI never rendered in the 資料 tab (field-caught).
     const h = this._storageHealth || {};
     let html = `<div class="sec"><h3>自動備份</h3>`;
     html += `<div class="row"><span class="muted">狀態</span>` +

@@ -26,6 +26,9 @@ npm test           # node --test（model 層單元測試）
 npm run build      # → uninus-greenhouse-rule-engine-card.js
 ```
 
+版本 0.9.1 — 資料分頁備份區渲染修正（2026-12-23）：v0.9.0 收斂時漏刪
+_renderBackupPanel 頂部的 v0.8 _backupOpen 守衛（_backupOpen 已移除 →
+!undefined 短路 → 整個備份區不渲染）。修正＋實機驗證三功能。
 版本 0.9.0 —「資料」分頁＋匯出解耦＋備份檔下載（2026-12-23）：新分頁收攏
 匯出／匯入＋自動備份（工具列兩按鈕移除）；匯出範圍新增「僅門檻值」（只匯出
 門檻值、group_ids=[]，門檻模式強制全部）；備份區新增「立即備份」＋
