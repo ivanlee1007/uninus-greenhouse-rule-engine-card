@@ -1860,6 +1860,15 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       <input type="file" accept=".json,application/json" style="display:none" data-act="io-file">
       <span class="muted">匯入預覽後選擇「替換整份」或「合併」。</span>
     </div>`;
+    // v0.12.0: paste-based import — the file picker alone forced users to
+    // save an envelope to disk first (field report: 「哪裡來的匯入面板?」—
+    // the panel existed but had no paste surface). Same preview flow;
+    // paste defaults to MERGE so the quick path is never destructive.
+    html += `<div class="row" style="display:block">
+      <span class="muted">或貼上 JSON（引擎匯出封裝）——按「預覽匯入（貼上）」後選擇方式；貼上預設「合併」，保留現有群組。</span>
+      <textarea class="json-area" data-act="io-paste" style="min-height:110px" spellcheck="false" placeholder="貼上引擎匯出封裝 JSON…"></textarea>
+      <div><button data-act="io-paste-go" class="btn sec">預覽匯入（貼上）</button></div>
+    </div>`;
     const imp = this._ioImport;
     if (imp) {
       html += `<div class="row muted">預覽：${imp.groups} 群組・${imp.rules} 規則・${imp.thresholds} 門檻值（來源：${esc(imp.source || "?")}）${imp.partial ? "・部分匯出檔" : ""}</div>`;
@@ -1917,6 +1926,51 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._render();
   }
 
+  /** Bundle shape validation + preview stats shared by the file and the
+   *  paste import paths (v0.12.0). mode: file imports keep the historic
+   *  "replace" default; paste imports pass "merge" (destructive replace is
+   *  an explicit choice on the quick path). */
+  _previewImportBundle(bundle, source, mode) {
+    if (!bundle || !Array.isArray(bundle.groups) || !Array.isArray(bundle.thresholds)) {
+      return {
+        groups: 0, rules: 0, thresholds: 0,
+        warnings: ["內容缺少 groups／thresholds 陣列——非本產品 envelope。"],
+      };
+    }
+    const thIds = new Set(
+      bundle.thresholds.map((t) => t && t.id).filter(Boolean));
+    const warnings = [];
+    const states = (this._hass && this._hass.states) || {};
+    const unknown = new Set();
+    const dangling = new Set();
+    let ruleCount = 0;
+    const walk = (n) => {
+      if (!n) return;
+      if (Array.isArray(n.children)) { n.children.forEach(walk); return; }
+      if (n.sensor && !states[n.sensor]) unknown.add(n.sensor);
+      const targets = n.kind === "band" ? [n.low, n.high]
+        : n.kind === "compare" ? [n.target] : [];
+      for (const t of targets || []) {
+        if (t && t.entity && !states[t.entity]) unknown.add(t.entity);
+        if (t && t.threshold_id && !thIds.has(t.threshold_id)) dangling.add(t.threshold_id);
+      }
+    };
+    for (const g of bundle.groups) {
+      for (const r of g.rules || []) {
+        ruleCount += 1;
+        walk(r.conditions);
+      }
+    }
+    if (unknown.size) warnings.push("感測器／entity 不存在於本 instance：" + [...unknown].join("、"));
+    if (dangling.size) warnings.push("門檻引用懸空：" + [...dangling].join("、"));
+    return {
+      bundle, groups: bundle.groups.length, rules: ruleCount,
+      thresholds: bundle.thresholds.length, partial: !!bundle.partial,
+      mode: mode || "replace",
+      source, warnings,
+    };
+  }
+
   _readImportFile(node) {
     const file = node.files && node.files[0];
     if (!file) return;
@@ -1924,45 +1978,8 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     reader.onload = () => {
       try {
         const bundle = JSON.parse(String(reader.result));
-        if (!bundle || !Array.isArray(bundle.groups) || !Array.isArray(bundle.thresholds)) {
-          this._ioImport = {
-            groups: 0, rules: 0, thresholds: 0,
-            warnings: ["檔案缺少 groups／thresholds 陣列——非本產品 envelope。"],
-          };
-        } else {
-          const thIds = new Set(
-            bundle.thresholds.map((t) => t && t.id).filter(Boolean));
-          const warnings = [];
-          const states = (this._hass && this._hass.states) || {};
-          const unknown = new Set();
-          const dangling = new Set();
-          let ruleCount = 0;
-          const walk = (n) => {
-            if (!n) return;
-            if (Array.isArray(n.children)) { n.children.forEach(walk); return; }
-            if (n.sensor && !states[n.sensor]) unknown.add(n.sensor);
-            const targets = n.kind === "band" ? [n.low, n.high]
-              : n.kind === "compare" ? [n.target] : [];
-            for (const t of targets || []) {
-              if (t && t.entity && !states[t.entity]) unknown.add(t.entity);
-              if (t && t.threshold_id && !thIds.has(t.threshold_id)) dangling.add(t.threshold_id);
-            }
-          };
-          for (const g of bundle.groups) {
-            for (const r of g.rules || []) {
-              ruleCount += 1;
-              walk(r.conditions);
-            }
-          }
-          if (unknown.size) warnings.push("感測器／entity 不存在於本 instance：" + [...unknown].join("、"));
-          if (dangling.size) warnings.push("門檻引用懸空：" + [...dangling].join("、"));
-          this._ioImport = {
-            bundle, groups: bundle.groups.length, rules: ruleCount,
-            thresholds: bundle.thresholds.length, partial: !!bundle.partial,
-            mode: "replace",
-            source: bundle.source_entry || file.name, warnings,
-          };
-        }
+        this._ioImport = this._previewImportBundle(
+          bundle, (bundle && bundle.source_entry) || file.name, "replace");
       } catch (e) {
         this._ioImport = {
           groups: 0, rules: 0, thresholds: 0,
@@ -2882,6 +2899,32 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           break;
         case "io-cancel":
           node.addEventListener("click", () => { this._ioImport = null; this._render(); });
+          break;
+        case "io-paste-go":
+          // v0.12.0: paste-based import preview — same flow as the file
+          // path (stats + warnings + mode radios + confirm), merge default.
+          node.addEventListener("click", () => {
+            const ta = this._el.querySelector('[data-act="io-paste"]');
+            const text = ta ? String(ta.value || "").trim() : "";
+            if (!text) {
+              this._notice = "請先貼上要匯入的 JSON。";
+              this._render();
+              return;
+            }
+            let bundle;
+            try {
+              bundle = JSON.parse(text);
+            } catch (e) {
+              this._ioImport = {
+                groups: 0, rules: 0, thresholds: 0,
+                warnings: ["JSON 解析失敗：" + ((e && e.message) || String(e))],
+              };
+              this._render();
+              return;
+            }
+            this._ioImport = this._previewImportBundle(bundle, "貼上", "merge");
+            this._render();
+          });
           break;
         // --- about / templates / m8
         case "tpl-add":

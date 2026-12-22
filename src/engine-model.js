@@ -573,7 +573,7 @@ export function ruleFromJson(rule, text) {
   if (parsed.format === "uninus_greenhouse_rule_engine.rules" ||
       parsed.version !== undefined ||
       (Array.isArray(parsed.groups) && parsed.thresholds !== undefined)) {
-    return {ok: false, error: "這是引擎匯出封裝（format／version／groups）——此處只接受單條規則物件；整份封裝請到「資料」分頁的匯入面板（選「合併」可保留現有群組）"};
+    return {ok: false, error: "這是引擎匯出封裝（format／version／groups）——此處只接受單條規則物件；整份封裝請到「資料」分頁的「匯出／匯入」區：可貼上或選檔案，選「合併」保留現有群組"};
   }
   if (Array.isArray(parsed.rules)) {
     return {ok: false, error: "這是群組載荷（含 rules 陣列）——此處只接受單條規則物件；群組請用「資料」分頁的匯入面板"};
