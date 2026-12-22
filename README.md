@@ -26,6 +26,12 @@ npm test           # node --test（model 層單元測試）
 npm run build      # → uninus-greenhouse-rule-engine-card.js
 ```
 
+版本 0.8.1 — 備份面板讀值修正（2026-12-23）：v0.8.0 面板開表時用 config_entries
+REST/WS 讀 options——但此 HA 版本兩個端點都不回傳 options→表單永遠
+顯示預設值→（且空白儲存會靜默重置真實設定）。修正：開表改抓
+storage_health（runtime live 讀 options，v0.5.0 即含四值）＋D5 保留改用
+groups_list 的即時 actuation。實機驗證：非預設值開表顯示正確、空白儲存
+不重置。測試 47 全綠。
 版本 0.8.0 — 卡片備份設定面板（2026-12-23）：工具列新增「備份」按鈕→面板顯示
 備份狀態（啟用/備份檔數/上次備份檔）＋設定（啟用/週期分鐘/保留組數/目錄），
 儲存寫入與整合「設定」頁同一組 entry options（options flow 路徑，D5 開關保留）

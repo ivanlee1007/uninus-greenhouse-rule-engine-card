@@ -1522,19 +1522,30 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     const entryId = this._entryId;
     if (!entryId || !this._hass) return;
     try {
-      const entries = await this._hass.callApi("get", "config/config_entries/entry");
-      const ent = (entries || []).find((e) => e.entry_id === entryId);
-      const cur = (ent && ent.options) || {};
+      // config_entries REST/WS do NOT expose options in this HA version —
+      // but storage_health carries the live backup option values (the
+      // runtime reads entry.options), so fetch it fresh on open. Without
+      // this, the form would show defaults and a bare Save would silently
+      // reset the real options (field-found in v0.8.0).
+      const h = await this._hass.connection.sendMessagePromise({
+        type: D + "storage_health", entry_id: entryId,
+      });
+      this._storageHealth = h;
+      if (h.backup_interval_minutes === undefined) {
+        this._backupForm = null;
+        this._backupLoadErr = "後端不支援備份設定——需整合 v0.5.0+";
+        return;
+      }
+      this._backupLoadErr = "";
       this._backupForm = {
-        actuation: Boolean(cur.actuation_enabled),
-        enabled: Boolean(cur.backup_enabled),
-        interval: Number(cur.backup_interval_minutes) || 360,
-        keep: Number(cur.backup_keep) || 5,
-        dir: String(cur.backup_dir || "backups/uninus_greenhouse_rule_engine"),
+        enabled: Boolean(h.backup_enabled),
+        interval: Number(h.backup_interval_minutes) || 360,
+        keep: Number(h.backup_keep) || 5,
+        dir: String(h.backup_dir || "backups/uninus_greenhouse_rule_engine"),
       };
     } catch (e) {
-      this._backupLoadErr = String((e && e.message) || e);
       this._backupForm = null;
+      this._backupLoadErr = String((e && e.message) || e);
     }
   }
 
@@ -2017,7 +2028,9 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
                 "post", "config/config_entries/options/flow", { handler: entryId });
               await this._hass.callApi(
                 "post", `config/config_entries/options/flow/${flow.flow_id}`, {
-                  actuation_enabled: Boolean(f.actuation),
+                  // D5 rides along from the live groups_list value — the
+                  // options flow replaces the whole options dict.
+                  actuation_enabled: Boolean(this._actuation),
                   backup_enabled: !!f.enabled,
                   backup_interval_minutes: Number(f.interval) || 360,
                   backup_keep: Number(f.keep) || 5,
