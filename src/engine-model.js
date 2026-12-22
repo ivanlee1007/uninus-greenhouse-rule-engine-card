@@ -1018,15 +1018,20 @@ export function entityCandidates(states, domains, query) {
 
 // ------------------------------------------------------- dry-run + records
 
-function targetText(c) {
+function targetText(c, thresholdNames) {
   const t = (c || {}).target || {};
-  if (t.threshold_id) return `門檻值 ${t.threshold_id}`;
+  if (t.threshold_id) {
+    // v0.14.2: prefer the threshold's NAME when the caller supplies an
+    // id→name map; the raw id stays as the fallback for dangling refs.
+    const name = thresholdNames && thresholdNames[t.threshold_id];
+    return `門檻值 ${name || t.threshold_id}`;
+  }
   if (t.entity) return String(t.entity);
   return `值 ${t.value}`;
 }
 
 /** One-line zh-Hant summary of a dry-run hit (serialize_hit shape). */
-export function fmtHit(hit, labelEntity) {
+export function fmtHit(hit, labelEntity, thresholdNames) {
   // labelEntity: optional plain-text entity labeler (the card passes one so
   // dry-run lines show friendly names per the display options). Default: the
   // raw entity_id — diagnostics stay exact when no labeler is supplied.
@@ -1043,7 +1048,7 @@ export function fmtHit(hit, labelEntity) {
       } else if (c.kind === "state") {
         detail = `${c.op === "ne" ? "≠" : "="} ${c.value}`;
       } else {
-        detail = `${c.op} ${targetText(c)}`;
+        detail = `${c.op} ${targetText(c, thresholdNames)}`;
       }
       const current = c.current === null || c.current === undefined
         ? "unknown"
@@ -1101,7 +1106,7 @@ export function fmtCutoff(cutoff) {
 }
 
 /** Condition snapshot line for the records table (✓/✗ per condition). */
-export function fmtSnapshot(c) {
+export function fmtSnapshot(c, thresholdNames) {
   const mark = c.matched ? "✓" : "✗";
   if (c.kind === "band") {
     return `${c.sensor || "?"} 區間 ${c.zone || "?"}（現值 ${c.current ?? "unknown"}）${mark}`;
@@ -1109,7 +1114,7 @@ export function fmtSnapshot(c) {
   if (c.kind === "state") {
     return `${c.sensor || "?"} ${c.op === "ne" ? "≠" : "="} ${c.value}（現值 ${c.current ?? "unknown"}）${mark}`;
   }
-  return `${c.sensor || "?"} ${c.op} ${targetText(c)}（現值 ${c.current ?? "unknown"}）${mark}`;
+  return `${c.sensor || "?"} ${c.op} ${targetText(c, thresholdNames)}（現值 ${c.current ?? "unknown"}）${mark}`;
 }
 
 // ---------------------------------------------------------- demand surface

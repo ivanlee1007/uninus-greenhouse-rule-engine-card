@@ -438,6 +438,21 @@ test("fmtHit: optional entity labeler replaces raw ids, default stays exact", ()
   assert.ok(!fmtHit(hit, (id) => (id === "sensor.t" ? "東區溫度" : id)).includes("sensor.t"));
 });
 
+test("fmtHit/fmtSnapshot: threshold refs show NAME via lookup, id fallback", () => {
+  // v0.14.2: thresholds have names — condition surfaces show them; the raw
+  // id stays as fallback (dangling/unknown refs) and in the card tooltip.
+  const thHit = {
+    rule_id: "r1", rule: "規則A", lane: "control",
+    would_execute: true, actionable: true,
+    conditions: [{kind: "compare", sensor: "sensor.t", op: "lt", target: {threshold_id: "th1"}, current: 25.5, matched: true}],
+  };
+  assert.ok(fmtHit(thHit, null, {th1: "低溫門檻"}).includes("門檻值 低溫門檻"));
+  assert.ok(fmtHit(thHit).includes("門檻值 th1")); // fallback stays exact
+  const snap = {kind: "compare", sensor: "sensor.t", op: "lt", target: {threshold_id: "th1"}, current: 25.5, matched: true};
+  assert.ok(fmtSnapshot(snap, {th1: "低溫門檻"}).includes("門檻值 低溫門檻"));
+  assert.ok(fmtSnapshot(snap).includes("門檻值 th1"));
+});
+
 test("record formatting: action status + cutoff + snapshot", () => {
   assert.equal(
     fmtActionStatus({kind: "device_turn_on", target: "switch.a", status: "executed", feedback: "confirmed"}),

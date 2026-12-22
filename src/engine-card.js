@@ -1093,10 +1093,28 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     return p.missing ? `⚠ ${p.id}` : p.name;
   }
 
+  /** v0.14.2: id→name lookup for threshold references — condition tokens,
+   *  record snapshots and dry-run lines show the threshold's NAME (user
+   *  report: raw ids confused); the raw id stays as fallback + tooltip. */
+  _thrNames() {
+    const out = {};
+    const list = (this._staged && this._staged.thresholds) || [];
+    for (const t of list) {
+      if (t && t.id && t.name) out[t.id] = String(t.name);
+    }
+    return out;
+  }
+
   _tgtHtml(t) {
     if (!t) return "?";
     if (t.source === "entity") return this._entLabel(t.entity);
-    if (t.source === "threshold") return `門檻值 ${esc(t.threshold_id || "?")}`;
+    if (t.source === "threshold") {
+      // v0.14.2: show the NAME (hover tooltip keeps the exact id); unknown
+      // or dangling ids fall back to the id itself — never blank.
+      const id = t.threshold_id || "";
+      const name = this._thrNames()[id];
+      return `門檻值 <span title="${esc(id)}">${esc(name || id || "?")}</span>`;
+    }
     return esc(String(t.value === "" || t.value == null ? "?" : t.value));
   }
 
@@ -1276,7 +1294,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     if (this._testHits && this._testHits.length) {
       html += `<div class="sec"><h3>Dry-run 命中明細<span style="flex:1"></span><span class="muted">永不驅動——僅預覽</span></h3>`;
       this._testHits.forEach((h) => {
-        html += `<div class="row">${esc(fmtHit(h, (id) => this._entLabelPlain(id)))}</div>`;
+        html += `<div class="row">${esc(fmtHit(h, (id) => this._entLabelPlain(id), this._thrNames()))}</div>`;
       });
       html += `</div>`;
     }
@@ -1671,7 +1689,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     </div>`;
     html += `<table class="ft"><thead><tr><th>#</th><th>時間</th><th>群組／規則</th><th>研判</th><th>條件快照</th><th>動作（派工結果）</th></tr></thead><tbody>`;
     list.forEach((r, i) => {
-      const conds = (r.conditions || []).map((c) => `<div class="kv">${esc(fmtSnapshot(c))}</div>`).join("");
+      const conds = (r.conditions || []).map((c) => `<div class="kv">${esc(fmtSnapshot(c, this._thrNames()))}</div>`).join("");
       const isCut = isCutoffRecord(r);
       const badge = isCut
         ? `<span class="badge cut">截止</span>`
