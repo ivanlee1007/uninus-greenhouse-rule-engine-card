@@ -65,7 +65,7 @@ import {
   epDomainLabel, epDomainIcon, epStateChip, epPushRecent, epSectionize,
   entityGroupToSave, entityGroupUsage, groupEmptyWarnings,
   normalizeEntityGroup, newEntityGroupId, parseGroupInUseConflict,
-  sensorViaGroupRefs,
+  sensorViaGroupRefs, duplicateRule, ruleIdentity,
 } from "./engine-model.js";
 
 const DOM = "uninus_greenhouse_rule_engine";
@@ -1055,7 +1055,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         <td>${this._actBadges(r)}</td>
         <td class="audit">${this._fmtFired(rt.last_fired)}</td>
         <td class="audit">${rt.fired_count || 0}</td>
-        <td><button data-act="rule-del" data-gi="${gi}" data-i="${i}" class="btn danger">刪除</button></td>
+        <td style="white-space:nowrap"><button data-act="rule-dup" data-gi="${gi}" data-i="${i}" class="btn sec" title="複製為新規則並進入編輯（儲存時擋下完全相同）">複製</button> <button data-act="rule-del" data-gi="${gi}" data-i="${i}" class="btn danger">刪除</button></td>
       </tr>`;
       if (open) {
         html += `<tr class="detail"><td colspan="10">${this._renderRuleEditor(g, gi, r, i)}</td></tr>`;
@@ -1350,7 +1350,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           : `<span class="audit">—</span>`;
       html += `<tr class="${isCut ? "tr-cut" : ""}">
         <td class="audit">${i + 1}</td>
-        <td class="audit">${this._fmtClock(r.ts)}</td>
+        <td class="audit">${this._fmtClock(r.ts)}${r.repeat_count > 1 ? ` <span class="badge lane-c" title="相同內容連續出現 ${r.repeat_count} 次（已聚合為一筆）">×${r.repeat_count}</span>` : ""}</td>
         <td class="nm">${esc(r.group || "")}／${esc(r.rule || r.rule_id)}</td>
         <td>${badge} ${lane}</td>
         <td>${conds || cutLine || `<span class="audit">—</span>`}</td>
@@ -1875,6 +1875,25 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
             if (!g || !r) return;
             g.rules = g.rules.filter((x) => x !== r);
             if (this._openRule === r._seq) this._openRule = null;
+            this._markDirty();
+          });
+          break;
+        case "rule-dup":
+          node.addEventListener("click", () => {
+            const g = G(node);
+            const r = R(node);
+            if (!g || !r) return;
+            const copy = duplicateRule(r);
+            const base = `${r.name || "規則"}（複製）`;
+            let name = base;
+            let n = 2;
+            while (g.rules.some((x) => (x.name || "") === name)) {
+              name = `${base}${n}`;
+              n += 1;
+            }
+            copy.name = name;
+            g.rules.splice(g.rules.indexOf(r) + 1, 0, copy);
+            this._openRule = copy._seq;
             this._markDirty();
           });
           break;

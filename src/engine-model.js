@@ -467,6 +467,27 @@ export function actionFromWs(raw) {
   };
 }
 
+/** Deep copy of a rule row for the 複製 button (v0.6.0): fresh identity
+ *  (the server assigns a new id on save — ruleToSave omits an empty id) and
+ *  a fresh _seq for the editor; structuredClone keeps conditions/actions
+ *  fully independent of the original. */
+export function duplicateRule(rule) {
+  const c = structuredClone(rule && typeof rule === "object" ? rule : {});
+  c.id = "";
+  c._seq = nextSeq();
+  return c;
+}
+
+/** Semantic identity for the duplicate guard: the save payload minus name
+ *  and id — two rules that would save identically apart from their labels
+ *  are duplicates, whatever they are called. */
+export function ruleIdentity(rule) {
+  const payload = ruleToSave(rule);
+  delete payload.name;
+  delete payload.id;
+  return JSON.stringify(payload);
+}
+
 /** WS rule payload → editor row (adds UI-only fields). */
 export function ruleFromWs(raw) {
   const r = raw && typeof raw === "object" ? raw : {};
@@ -690,6 +711,21 @@ export function validateStagedDetailed(staged) {
       (r.actions || []).forEach((a, ai) => {
         validateAction(a, `${tag} 動作 #${ai + 1}`, errors, { scope: "action", gi, ri, ai }, egIds);
       });
+    });
+    // Duplicate guard (v0.6.0): the 複製 button starts an identical copy for
+    // editing; saving two rules that would serialize identically (minus
+    // name/id) is refused — edit the copy first.
+    const seenIdentities = new Map();
+    (g.rules || []).forEach((r, ri) => {
+      const key = ruleIdentity(r);
+      if (seenIdentities.has(key)) {
+        errors.push({
+          scope: "rule", gi, ri, field: "duplicate",
+          text: `群組 #${gi + 1} 規則 #${ri + 1}：與規則 #${seenIdentities.get(key) + 1} 內容完全相同——請修改後再儲存`,
+        });
+      } else {
+        seenIdentities.set(key, ri);
+      }
     });
   });
   return errors.map((e) => ({ ...e, reason: e.text.slice(e.text.lastIndexOf("：") + 1) }));

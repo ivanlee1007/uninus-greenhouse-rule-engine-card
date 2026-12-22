@@ -816,3 +816,53 @@ test("parseGroupInUseConflict: id + reference pairs", () => {
   assert.deepEqual(parseGroupInUseConflict("something else"),
     { groupId: "", refs: [], raw: "something else" });
 });
+
+// ---------- rule duplicate + record aggregation（v0.6.0） ----------
+import { duplicateRule, ruleIdentity } from "../src/engine-model.js";
+
+test("duplicateRule: deep copy, fresh id/seq, no shared references", () => {
+  const src = {
+    ...emptyRule(), name: "A", id: "abc123",
+    conditions: { logic: "all", children: [{ kind: "state", sensor: "sensor.x", op: "eq", value: "v" }] },
+    actions: [{ ...emptyAction(), kind: "device_turn_on", target: "switch.a" }],
+  };
+  const copy = duplicateRule(src);
+  assert.equal(copy.id, "");
+  assert.notEqual(copy._seq, src._seq);
+  assert.equal(copy.name, src.name);
+  copy.conditions.children[0].sensor = "changed";
+  copy.actions[0].target = "switch.b";
+  assert.equal(src.conditions.children[0].sensor, "sensor.x");
+  assert.equal(src.actions[0].target, "switch.a");
+});
+
+test("ruleIdentity: name/id independent, content dependent", () => {
+  const mk = (over) => ({
+    ...emptyRule(), name: "A",
+    conditions: { logic: "all", children: [{ kind: "state", sensor: "sensor.x", op: "eq", value: "v" }] },
+    actions: [{ ...emptyAction(), kind: "device_turn_on", target: "switch.a" }],
+    ...over,
+  });
+  assert.equal(ruleIdentity(mk({})), ruleIdentity(mk({ name: "B", id: "xyz" })));
+  assert.notEqual(ruleIdentity(mk({})),
+    ruleIdentity(mk({ actions: [{ ...emptyAction(), kind: "device_turn_on", target: "switch.b" }] })));
+  assert.notEqual(ruleIdentity(mk({})), ruleIdentity(mk({ cooldown: 999 })));
+});
+
+test("validateStaged: duplicate rules refused (name-independent), cross-group OK", () => {
+  const mk = (name, over) => ({
+    ...emptyRule(), name,
+    conditions: { logic: "all", children: [{ kind: "state", sensor: "sensor.x", op: "eq", value: "v" }] },
+    actions: [{ ...emptyAction(), kind: "device_turn_on", target: "switch.a" }],
+    ...over,
+  });
+  const grp = (rules, name) => ({ ...emptyGroup(), name: name || "G", rules });
+  const dup = validateStaged({ groups: [grp([mk("A"), mk("B")])] });
+  assert.ok(dup.some((t) => t.includes("完全相同")), dup.join("|"));
+  const same = validateStaged({ groups: [grp([mk("A"), mk("A")])] });
+  assert.ok(same.some((t) => t.includes("完全相同")));
+  const fixed = validateStaged({ groups: [grp([mk("A"), mk("B", { actions: [{ ...emptyAction(), kind: "device_turn_on", target: "switch.b" }] })])] });
+  assert.ok(!fixed.some((t) => t.includes("完全相同")));
+  const cross = validateStaged({ groups: [grp([mk("A")]), grp([mk("A")], "G2")] });
+  assert.ok(!cross.some((t) => t.includes("完全相同")));
+});
