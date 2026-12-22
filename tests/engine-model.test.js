@@ -288,7 +288,6 @@ test("summarizeValidation: identical errors collapse by field+reason, count desc
   const groups = summarizeValidation([mk(0, 0), mk(0, 1), mk(0, 2), {scope: "rule", gi: 0, ri: 0, field: "name", text: "群組 #1 規則 #1：名稱必填", reason: "名稱必填"}]);
   assert.equal(groups.length, 2);
   assert.equal(groups[0].field, "sensor");
-  assert.equal(groups[0].label, "條件");
   assert.equal(groups[0].count, 3);
   assert.equal(groups[0].examples.length, 2);
   assert.equal(groups[1].count, 1);

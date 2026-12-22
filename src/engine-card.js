@@ -601,9 +601,9 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       const jump = first.ti !== undefined
         ? `<button data-act="goto-error" data-ti="${first.ti}" class="btn sec">跳到第一處</button>`
         : `<button data-act="goto-error" data-gi="${first.gi}" data-ri="${first.ri}" class="btn sec">跳到第一處</button>`;
-      return `<div class="vrow"><span class="cnt">×${g.count}</span><span>${esc(g.label)}${esc(g.reason)}</span><span class="muted">${esc(where)}${g.count > 2 ? " 等" : ""}</span>${jump}</div>`;
+      return `<div class="vrow"><span class="cnt">×${g.count}</span><span>${esc(g.reason)}</span><span class="muted">${esc(where)}${g.count > 2 ? " 等" : ""}</span>${jump}</div>`;
     }).join("");
-    return `<details class="vsum"><summary>⚠ ${this._validation.length} 項待修正——最常見：${esc(top.label)}${esc(top.reason)}（×${top.count}）</summary>${rows}</details>`;
+    return `<details class="vsum"><summary>⚠ ${this._validation.length} 項待修正——最常見：${esc(top.reason)}（×${top.count}）</summary>${rows}</details>`;
   }
 
   _fmtFired(ts) {
@@ -1297,19 +1297,21 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           });
           break;
         case "goto-error": {
-          const ti = node.getAttribute("data-ti");
-          if (ti !== null && ti !== "") {
-            this._tab = "thresholds";
-            this._scrollTo = { ti: Number(ti) };
-          } else {
-            const gi = Number(node.getAttribute("data-gi"));
-            const ri = Number(node.getAttribute("data-ri"));
-            const rule = (this._staged.groups[gi] || {}).rules?.[ri];
-            if (rule) this._openRule = rule._seq;
-            this._tab = "rules";
-            this._scrollTo = { gi, ri };
-          }
-          this._render();
+          node.addEventListener("click", () => {
+            const ti = node.getAttribute("data-ti");
+            if (ti !== null && ti !== "") {
+              this._tab = "thresholds";
+              this._scrollTo = { ti: Number(ti) };
+            } else {
+              const gi = Number(node.getAttribute("data-gi"));
+              const ri = Number(node.getAttribute("data-ri"));
+              const rule = (this._staged.groups[gi] || {}).rules?.[ri];
+              if (rule) this._openRule = rule._seq;
+              this._tab = "rules";
+              this._scrollTo = { gi, ri };
+            }
+            this._render();
+          });
           break;
         }
         case "pick-entry":

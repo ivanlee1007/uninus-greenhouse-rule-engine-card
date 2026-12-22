@@ -528,16 +528,6 @@ export function thresholdSelectOptions(thresholds) {
 
 // -------------------------------------------------------------- validation
 
-const FIELD_LABELS = {
-  name: "名稱", sensor: "條件", threshold_id: "門檻值",
-  entity: "目標 entity", value: "值", low: "區間下界", high: "區間上界",
-  op: "運算子", zone: "區間位置", conditions: "條件", cooldown: "cooldown",
-  trigger: "觸發", duration_seconds: "持續時間", max_runtime_seconds: "最大運轉",
-  kind: "動作類型", target: "目標 entity", service: "服務",
-  event_type: "事件類型", position: "位置", delay_after: "delay_after",
-  on_failure: "on_failure", min: "最小值", max: "最大值", step: "step",
-};
-
 function validateTarget(t, tag, errors, loc) {
   if (!t) {
     errors.push({ ...loc, field: "target", text: `${tag}：缺少目標` });
@@ -671,7 +661,7 @@ export function summarizeValidation(detailed) {
     const reason = e.text.slice(e.text.lastIndexOf("：") + 1);
     const key = `${e.field}|${reason}`;
     if (!byKey.has(key)) {
-      byKey.set(key, { field: e.field, label: FIELD_LABELS[e.field] || e.field, reason, count: 0, examples: [] });
+      byKey.set(key, { field: e.field, reason, count: 0, examples: [] });
     }
     const g = byKey.get(key);
     g.count += 1;
