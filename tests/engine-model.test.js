@@ -12,6 +12,7 @@ import {
   groupFromWs, thresholdFromWs, thresholdSelectOptions, validateStaged,
   validateStagedDetailed, summarizeValidation, entityCandidates,
   entDetailParts, entStateTone,
+  epDomainLabel, epDomainIcon, epStateChip, epPushRecent, epSectionize,
   fmtHit, fmtActionStatus, isCutoffRecord, fmtCutoff, fmtSnapshot,
   fmtDemand, demandMemberText,
   templateSkeleton, templateToGroup, groupsReferencingSensor,
@@ -579,4 +580,64 @@ test("fmtDemand: unarmed + gated + suppressed + empty members", () => {
   assert.ok(s.includes("（無成員）"));
   assert.equal(demandMemberText({ rule_id: "abc", matched: true }), "abc[持守]");
   assert.equal(demandMemberText(null), "?[釋放]");
+});
+
+test("epDomainLabel / epDomainIcon: zh-Hant labels, glyph fallback", () => {
+  assert.equal(epDomainLabel("cover"), "Cover・捲揚／遮陰");
+  assert.equal(epDomainLabel("switch"), "Switch・繼電器／開關");
+  assert.equal(epDomainLabel("sensor"), "Sensor・感測器");
+  assert.equal(epDomainLabel("unknown_domain"), "unknown_domain");
+  assert.equal(epDomainIcon("cover"), "▤");
+  assert.equal(epDomainIcon("switch"), "⏻");
+  assert.equal(epDomainIcon("sensor"), "◎");
+  assert.equal(epDomainIcon("nope"), "·");
+});
+
+test("epStateChip: tone classes for open/closed/unavailable families", () => {
+  assert.deepEqual(epStateChip("open"), { cls: "on", text: "open" });
+  assert.deepEqual(epStateChip("on"), { cls: "on", text: "on" });
+  assert.deepEqual(epStateChip("OPEN"), { cls: "on", text: "OPEN" });
+  assert.deepEqual(epStateChip("closed"), { cls: "off", text: "closed" });
+  assert.deepEqual(epStateChip("off"), { cls: "off", text: "off" });
+  assert.deepEqual(epStateChip("unavailable"), { cls: "un", text: "unavailable" });
+  assert.deepEqual(epStateChip("unknown"), { cls: "un", text: "unknown" });
+  assert.deepEqual(epStateChip("18.6"), { cls: "", text: "18.6" });
+  assert.deepEqual(epStateChip(null), { cls: "", text: "" });
+  assert.deepEqual(epStateChip(""), { cls: "", text: "" });
+});
+
+test("epPushRecent: newest first, deduped, capped", () => {
+  assert.deepEqual(epPushRecent(["b", "c"], "a"), ["a", "b", "c"]);
+  assert.deepEqual(epPushRecent(["a", "b"], "a"), ["a", "b"]);
+  const many = [];
+  for (let i = 0; i < 12; i++) many.push(`sensor.s${i}`);
+  const out = epPushRecent(many, "sensor.x", 8);
+  assert.equal(out.length, 8);
+  assert.equal(out[0], "sensor.x");
+  assert.ok(!out.includes("sensor.s11"));
+});
+
+test("epSectionize: flat when ungrouped; recents + domain groups when grouped", () => {
+  const cands = [
+    { id: "sensor.a", name: "A", domain: "sensor", state: "1" },
+    { id: "cover.b", name: "B", domain: "cover", state: "open" },
+    { id: "sensor.c", name: "C", domain: "sensor", state: "2" },
+  ];
+  const flat = epSectionize(cands, ["sensor.a"], ["sensor"], false);
+  assert.equal(flat.length, 1);
+  assert.equal(flat[0].header, "");
+  assert.equal(flat[0].items.length, 3);
+  const grouped = epSectionize(cands, ["cover.b"], ["sensor", "cover"], true);
+  assert.equal(grouped[0].header, "最近使用");
+  assert.deepEqual(grouped[0].items.map((c) => c.id), ["cover.b"]);
+  const headers = grouped.slice(1).map((s) => s.header);
+  assert.deepEqual(headers, ["Sensor・感測器（2）", "Cover・捲揚／遮陰（1）"]);
+  // recents also remain inside their domain group (mockup fidelity)
+  const sensorGroup = grouped[1];
+  assert.deepEqual(sensorGroup.items.map((c) => c.id), ["sensor.a", "sensor.c"]);
+  const coverGroup = grouped[2];
+  assert.deepEqual(coverGroup.items.map((c) => c.id), ["cover.b"]);
+  // recents not present in cands are skipped
+  const grouped2 = epSectionize(cands, ["sensor.zzz"], ["sensor"], true);
+  assert.equal(grouped2[0].header, "Sensor・感測器（2）");
 });

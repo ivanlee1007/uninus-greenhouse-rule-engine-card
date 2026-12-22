@@ -26,13 +26,14 @@ npm test           # node --test（model 層單元測試）
 npm run build      # → uninus-greenhouse-rule-engine-card.js
 ```
 
-版本 0.4.0 — Entity 辨識與顯示（2026-12-22 使用者定案）：規則中的
-entity 改以 friendly name 顯示（entity_id 收在 tooltip），頁首「ID 附註」
-「狀態徽章」兩個獨立開關（個人偏好存 localStorage，全站預設由卡片設定
-entity_detail_id／entity_detail_state 決定）；entity 不存在時顯示 ID＋⚠。
-感測器、動作目標、比較目標與總覽查詢欄新增 entity 選擇器——中文名稱或
-entity_id 皆可搜尋（高亮比對）、領域過濾、即時狀態、鍵盤操作，輸入框
-仍可手填。v0.3.0：M8 bridge 移除（自動匯入功能退休；已匯入群組保留為
+版本 0.4.1 — Entity Picker 對齊方案1定案（2026-12-22）：修復 v0.4.0 選取窗
+未套用到樣式的缺陷（彈層掛在 shadowRoot、舊 CSS 選擇器誤帶 .rc 前綴）；
+感測器／動作目標／比較目標欄位改為 pill 顯示（網域圖示＋名稱＋ID＋狀態
+徽章＋✕ 清除），選取窗對齊已核準 mockup：搜尋名稱或 ID、帶數量的領域
+chips、網域分組＋最近使用置頂、雙行列（名稱／等寬 ID）、狀態徽章、
+「⌨ 手動輸入 entity_id」footer（Enter 確認、Esc 取消）。總覽查詢欄維持
+文字輸入＋▾。v0.4.0：Entity 辨識與顯示——friendly name 顯示、ID 附註／狀態徽章獨立開關。
+v0.3.0：M8 bridge 移除（自動匯入功能退休；已匯入群組保留為
 一般群組）。v0.2.0：共用需求介面（總覽頁密集表格＋武裝／解除武裝按鈕）。
 v0.1.0（M3）：五分頁管理 UI（總覽／規則鏈／門檻值／紀錄／說明）＋dry-run
 ＋匯出／匯入。

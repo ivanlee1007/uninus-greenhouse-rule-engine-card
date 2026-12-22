@@ -710,6 +710,74 @@ export function entStateTone(state) {
   if (["closed", "closing", "off", "idle", "stopped"].includes(s)) return "off";
   return "";
 }
+// ---------- entity picker（方案1：自建 picker 的呈現邏輯） ----------
+export const EP_DOMAIN_LABEL = {
+  cover: "Cover・捲揚／遮陰", switch: "Switch・繼電器／開關", sensor: "Sensor・感測器",
+  binary_sensor: "Binary Sensor・二元感測", input_boolean: "Input Boolean・布林開關",
+  input_number: "Input Number・數值輸入", input_select: "Input Select・選單",
+  fan: "Fan・風扇", light: "Light・燈", automation: "Automation・自動化", number: "Number・數值",
+};
+export const EP_DOMAIN_ICON = {
+  cover: "▤", switch: "⏻", sensor: "◎", binary_sensor: "◑", input_boolean: "◉",
+  input_number: "＃", input_select: "☰", fan: "✻", light: "💡", automation: "⚙", number: "＃",
+};
+
+export function epDomainLabel(domain) {
+  return EP_DOMAIN_LABEL[domain] || domain || "";
+}
+
+export function epDomainIcon(domain) {
+  return EP_DOMAIN_ICON[domain] || "·";
+}
+
+// State chip for picker rows / selected pills: tone class + text.
+// on = open family (green), off = closed family, un = unavailable/unknown (warn).
+export function epStateChip(state) {
+  const raw = String(state == null ? "" : state);
+  const s = raw.toLowerCase();
+  if (!raw) return { cls: "", text: "" };
+  if (["open", "opening", "on", "home", "playing", "paused"].includes(s)) return { cls: "on", text: raw };
+  if (["closed", "closing", "off", "idle", "stopped"].includes(s)) return { cls: "off", text: raw };
+  if (s === "unavailable" || s === "unknown") return { cls: "un", text: raw };
+  return { cls: "", text: raw };
+}
+
+// Recently-used list: newest first, deduped, capped.
+export function epPushRecent(list, id, max = 8) {
+  const out = [id];
+  for (const x of list || []) {
+    if (x !== id && !out.includes(x)) out.push(x);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+// Sectionize candidates for the picker list.
+// grouped=false (search text or domain chip active) → one flat section.
+// grouped=true → 最近使用 first (recents resolved within cands; they also remain
+// inside their domain groups below, as in the approved mockup), then domain
+// groups with "Label（count）" headers,
+// domains in domainOrder first, the rest alphabetical.
+export function epSectionize(cands, recentsIds, domainOrder, grouped) {
+  const list = cands || [];
+  if (!grouped) return [{ header: "", items: list }];
+  const secs = [];
+  const byId = new Map(list.map((c) => [c.id, c]));
+  const rec = (recentsIds || []).map((id) => byId.get(id)).filter(Boolean);
+  if (rec.length) secs.push({ header: "最近使用", items: rec });
+  const byDomain = new Map();
+  for (const c of list) {
+    if (!byDomain.has(c.domain)) byDomain.set(c.domain, []);
+    byDomain.get(c.domain).push(c);
+  }
+  const order = (domainOrder || []).filter((d) => byDomain.has(d));
+  const extra = [...byDomain.keys()].filter((d) => !order.includes(d)).sort();
+  for (const d of [...order, ...extra]) {
+    secs.push({ header: `${epDomainLabel(d)}（${byDomain.get(d).length}）`, items: byDomain.get(d) });
+  }
+  return secs;
+}
+
 
 // ---------------------------------------------------------- entity picker
 
