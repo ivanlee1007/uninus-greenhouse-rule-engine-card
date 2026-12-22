@@ -26,6 +26,10 @@ npm test           # node --test（model 層單元測試）
 npm run build      # → uninus-greenhouse-rule-engine-card.js
 ```
 
+版本 0.8.0 — 卡片備份設定面板（2026-12-23）：工具列新增「備份」按鈕→面板顯示
+備份狀態（啟用/備份檔數/上次備份檔）＋設定（啟用/週期分鐘/保留組數/目錄），
+儲存寫入與整合「設定」頁同一組 entry options（options flow 路徑，D5 開關保留）
+——單一真相來源。需後端 v0.5.0+。測試 47 全綠。
 版本 0.7.2 — 自動儲存補丁（2026-12-22）：v0.7.0 的排程掛在 _markDirty，但
 輸入編輯走 noRerenderInput 閉包（保焦partial重渲染、直接設
 _dirty）→繞過排程→打字從不觸發自動儲存（實機發現）。補：閉包內

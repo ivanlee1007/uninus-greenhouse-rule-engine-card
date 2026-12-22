@@ -319,6 +319,12 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._notice = "";
     this._storageHealth = null; // v0.4.3 storage_health view (null = old backend)
     this._autoSaveTimer = null; // v0.7.0 pending auto-save debounce
+    // v0.8.0 backup settings panel (writes the SAME entry options as the
+    // native options flow — one source of truth, actuation preserved).
+    this._backupOpen = false;
+    this._backupForm = null;
+    this._backupSaving = false;
+    this._backupLoadErr = "";
     this._loading = true;
     this._sensorQuery = "";
     this._tplKey = TEMPLATES[0].key;
@@ -746,18 +752,20 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       `<label class="ck" title="自動儲存：編輯後靜置 3 秒自動儲存；驗證錯誤時暫緩並顯示原因（個人偏好，存於本瀏覽器）"><input type="checkbox" data-act="autosave-toggle"${this._autoSaveEnabled() ? " checked" : ""}>自動儲存</label>`,
       `<span style="flex:1"></span>`,
       `<button data-act="toggle-d5" class="${this._actuation ? "warn" : "sec"}">${this._actuation ? "關閉驅動" : "開啟驅動"}</button>`,
+      `<button data-act="backup-toggle" class="btn sec">備份</button>`,
       `<button data-act="io-toggle" class="btn sec">匯出／匯入</button>`,
       `<button data-act="reload" class="btn sec">重新載入</button>`,
       `<button data-act="save" class="btn">${this._dirty ? "儲存 ●" : "儲存"}</button>`,
       `</div>`
     );
     if (this._notice) {
-      const okNotice = /^(已儲存|自動儲存|已匯出|已匯入|收編門檻已更新|共用需求 .* 已(武裝|解除武裝))/;
+      const okNotice = /^(已儲存|自動儲存|備份設定已儲存|已匯出|已匯入|收編門檻已更新|共用需求 .* 已(武裝|解除武裝))/;
       parts.push(`<div class="${okNotice.test(this._notice) ? "ok" : "err"}">${esc(this._notice)}</div>`);
     }
     parts.push(this._renderValidationSummary());
     parts.push(this._renderStorageAlert());
     if (this._ioOpen) parts.push(this._renderIoPanel());
+    parts.push(this._renderBackupPanel());
     parts.push(`<div class="tabs">`);
     TABS.forEach(([key, label]) => {
       parts.push(
@@ -1510,6 +1518,60 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
   }
 
   // ------------------------------------------------------------- 匯出／匯入
+  async _loadBackupOptions() {
+    const entryId = this._entryId;
+    if (!entryId || !this._hass) return;
+    try {
+      const entries = await this._hass.callApi("get", "config/config_entries/entry");
+      const ent = (entries || []).find((e) => e.entry_id === entryId);
+      const cur = (ent && ent.options) || {};
+      this._backupForm = {
+        actuation: Boolean(cur.actuation_enabled),
+        enabled: Boolean(cur.backup_enabled),
+        interval: Number(cur.backup_interval_minutes) || 360,
+        keep: Number(cur.backup_keep) || 5,
+        dir: String(cur.backup_dir || "backups/uninus_greenhouse_rule_engine"),
+      };
+    } catch (e) {
+      this._backupLoadErr = String((e && e.message) || e);
+      this._backupForm = null;
+    }
+  }
+
+  _renderBackupPanel() {
+    if (!this._backupOpen) return "";
+    const h = this._storageHealth || {};
+    let html = `<div class="sec"><h3>備份設定<span style="flex:1"></span>` +
+      `<button data-act="backup-close" class="btn sec">關閉</button></h3>`;
+    html += `<div class="row"><span class="muted">狀態</span>` +
+      `<span class="chip ${h.backup_enabled ? "on" : ""}">${h.backup_enabled ? "已啟用" : "未啟用"}</span>` +
+      `<span class="muted">備份檔：${h.backup_files == null ? 0 : h.backup_files} 組</span>` +
+      `<span class="muted" style="flex-basis:100%">上次備份：${h.last_backup && h.last_backup.path ? esc(String(h.last_backup.path).split(/[\\/]/).pop()) : "無"}</span>` +
+      `</div>`;
+    if (this._backupLoadErr) {
+      html += `<div class="err">讀取設定失敗：${esc(this._backupLoadErr)}</div></div>`;
+      return html;
+    }
+    const f = this._backupForm;
+    if (!f) {
+      html += `<div class="row"><span class="muted">載入中…</span></div></div>`;
+      return html;
+    }
+    html += `<div class="row">` +
+      `<label class="ck"><input type="checkbox" data-act="backup-enabled"${f.enabled ? " checked" : ""}>啟用自動備份</label>` +
+      `<label class="ck">週期（分鐘）<input type="number" data-act="backup-interval" value="${esc(String(f.interval))}" min="1" max="10080" step="1" style="width:90px"></label>` +
+      `<label class="ck">保留組數<input type="number" data-act="backup-keep" value="${esc(String(f.keep))}" min="1" max="50" step="1" style="width:70px"></label>` +
+      `<span style="flex-basis:100%"></span>` +
+      `<label class="ck" style="flex-basis:100%">目錄<input type="text" data-act="backup-dir" value="${esc(f.dir)}" style="flex:1"></label>` +
+      `</div>`;
+    html += `<div class="row"><span class="muted">與整合「設定」頁寫入同一組 entry options（D5 開關保留）；degraded 狀態永不備份；週期為純間隔（重啟不補備份）。</span></div>`;
+    html += `<div class="row"><span style="flex:1"></span>` +
+      `<button data-act="backup-cancel" class="btn sec">取消</button>` +
+      `<button data-act="backup-save" class="btn"${this._backupSaving ? " disabled" : ""}>${this._backupSaving ? "儲存中…" : "儲存"}</button>` +
+      `</div></div>`;
+    return html;
+  }
+
   _renderIoPanel() {
     const groups = this._staged.groups || [];
     const customEmpty = this._ioScope === "custom" && !this._ioCustomIds.length;
@@ -1901,6 +1963,74 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
               clearTimeout(this._autoSaveTimer);
               this._autoSaveTimer = null;
             }
+            this._render();
+          });
+          break;
+        case "backup-toggle":
+          node.addEventListener("click", async () => {
+            this._backupOpen = !this._backupOpen;
+            this._backupForm = null;
+            this._backupLoadErr = "";
+            this._render();
+            if (this._backupOpen) await this._loadBackupOptions();
+            this._render();
+          });
+          break;
+        case "backup-close":
+        case "backup-cancel":
+          node.addEventListener("click", () => {
+            this._backupOpen = false;
+            this._render();
+          });
+          break;
+        case "backup-enabled":
+          node.addEventListener("change", () => {
+            if (this._backupForm) this._backupForm.enabled = node.checked;
+          });
+          break;
+        case "backup-interval":
+          node.addEventListener("input", () => {
+            if (this._backupForm) this._backupForm.interval = node.value;
+          });
+          break;
+        case "backup-keep":
+          node.addEventListener("input", () => {
+            if (this._backupForm) this._backupForm.keep = node.value;
+          });
+          break;
+        case "backup-dir":
+          node.addEventListener("input", () => {
+            if (this._backupForm) this._backupForm.dir = node.value;
+          });
+          break;
+        case "backup-save":
+          node.addEventListener("click", async () => {
+            const f = this._backupForm;
+            const entryId = this._entryId;
+            if (!f || !entryId || !this._hass || this._backupSaving) return;
+            this._backupSaving = true;
+            this._render();
+            try {
+              // Same path as the native options flow — one source of truth;
+              // actuation_enabled rides along so the D5 switch survives.
+              const flow = await this._hass.callApi(
+                "post", "config/config_entries/options/flow", { handler: entryId });
+              await this._hass.callApi(
+                "post", `config/config_entries/options/flow/${flow.flow_id}`, {
+                  actuation_enabled: Boolean(f.actuation),
+                  backup_enabled: !!f.enabled,
+                  backup_interval_minutes: Number(f.interval) || 360,
+                  backup_keep: Number(f.keep) || 5,
+                  backup_dir: String(f.dir || "").trim() ||
+                    "backups/uninus_greenhouse_rule_engine",
+                });
+              await this._loadState();
+              this._notice = "備份設定已儲存。";
+              this._backupOpen = false;
+            } catch (e) {
+              this._notice = "儲存失敗：" + String((e && e.message) || e);
+            }
+            this._backupSaving = false;
             this._render();
           });
           break;
