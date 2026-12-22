@@ -26,6 +26,13 @@ npm test           # node --test（model 層單元測試）
 npm run build      # → uninus-greenhouse-rule-engine-card.js
 ```
 
+版本 0.5.0 — 實體群組（entity groups，2026-12-22）：新增「實體群組」分頁——把數個 entity 定義成
+具名群組（別名｜成員數｜成員 pills｜引用規則｜操作），內聯編輯＋multi-picker 選成員；action 目標加
+「實體／群組」切換（互斥、群組 pill 顯示別名＋成員數徽章＋前 3 成員預覽），選群組時引擎展開逐成員
+驅動。儲存順序 entity_group_save→thresholds→group_delete→entity_group_delete→group_save（規則引用
+驗證在群組存在後才跑）；group_in_use／unknown_entity_group 錯誤顯示友好清單；紀錄顯示 n/N 與逐成員
+回授標記（⚠＝已執行但未確認）；總覽查詢加「經群組」參照；picker 支援多選模式。對應後端 v0.4.0+
+（entity_groups 儲存 section＋WS 三命令）。
 版本 0.4.2 — 淺色主題修正（2026-12-22）：選取窗列的 hover／鍵盤選取態背景與 chip 選取態
 背景原為硬編碼深色（#22303c／#16222c），在淺色主題 HA 上形成深底深字、內容不可辨；
 改為 theme-adaptive 的 color-mix 主色渲染（中性灰 rgba 後援）。

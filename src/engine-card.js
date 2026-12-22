@@ -63,6 +63,9 @@ import {
   entityCandidates, SENSOR_PICKER_DOMAINS, ACT_PICKER_DOMAINS,
   entDetailParts, entStateTone,
   epDomainLabel, epDomainIcon, epStateChip, epPushRecent, epSectionize,
+  entityGroupToSave, entityGroupUsage, groupEmptyWarnings,
+  normalizeEntityGroup, newEntityGroupId, parseGroupInUseConflict,
+  sensorViaGroupRefs,
 } from "./engine-model.js";
 
 const DOM = "uninus_greenhouse_rule_engine";
@@ -152,6 +155,14 @@ const STYLES = `
   .ep-chip.on { color: var(--primary-color, #6db3f2); border-color: var(--primary-color, #6db3f2);
     background: rgba(127, 127, 127, .14);
     background: color-mix(in srgb, var(--primary-color, #1f6feb) 16%, transparent); }
+    .seg { display: inline-flex; border: 1px solid rgba(127,127,127,.4); border-radius: 6px; overflow: hidden; flex: none; }
+    .seg-b { border: 0; background: transparent; color: inherit; font: inherit; padding: 3px 10px; cursor: pointer; }
+    .seg-b.on { background: rgba(127,127,127,.16); background: color-mix(in srgb, var(--primary-color) 16%, transparent); font-weight: 600; }
+    .eg-mem { display: inline-flex; align-items: center; gap: 4px; margin: 1px 4px 1px 0; padding: 1px 7px; border-radius: 10px; background: rgba(127,127,127,.12); font-size: 12px; }
+    .eg-mem .ep-x { cursor: pointer; opacity: .7; }
+    .eg-mem .ep-x:hover { opacity: 1; }
+    .ep-selmark { width: 18px; flex: none; text-align: center; font-weight: 700; color: var(--primary-color, #03a9f4); }
+    .ep-manual-in { flex: 1; min-width: 120px; border: 1px solid rgba(127,127,127,.4); border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 12px; padding: 3px 8px; }
   .ep-list { overflow-y: auto; max-height: 330px; }
   .ep-gh { position: sticky; top: 0; background: var(--secondary-background-color, #262b33);
     color: var(--secondary-text-color, #9fb0c0); font-size: 11px; padding: 3px 12px; letter-spacing: .5px;
@@ -250,6 +261,7 @@ const TABS = [
   ["overview", "總覽"],
   ["rules", "規則鏈"],
   ["thresholds", "門檻值"],
+  ["egroups", "實體群組"],
   ["records", "紀錄"],
   ["about", "說明"],
 ];
@@ -260,8 +272,11 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._config = normalizeCardConfig({});
     this._hass = null;
     this._entries = null;
-    this._staged = { groups: [], thresholds: [] };
+    this._staged = { groups: [], thresholds: [], entityGroups: [] };
     this._deletedGroups = [];
+    this._deletedEntityGroups = [];
+    this._egEditing = null; // null | {mode:"new"} | {mode:"edit", ei}
+    this._egDraft = null;   // {id, name, members[]} while the inline editor is open
     this._actuation = false;
     this._semantics = "";
     this._dirty = false;
@@ -357,7 +372,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._loading = true;
     this._render();
     try {
-      const [gl, recRes, regRes, demRes] = await Promise.all([
+      const [gl, recRes, regRes, demRes, egRes] = await Promise.all([
         this._hass.connection.sendMessagePromise({ type: D + "groups_list", entry_id: entryId }),
         this._hass.connection
           .sendMessagePromise({ type: D + "records_list", entry_id: entryId, limit: 100 })
@@ -368,14 +383,23 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         this._hass.connection
           .sendMessagePromise({ type: D + "demands_list", entry_id: entryId })
           .catch(() => ({ demands: [] })),
+        // Entity groups（實體群組）: pre-v0.4 backends lack the command —
+        // the catch keeps the card usable (the tab then shows an empty list).
+        this._hass.connection
+          .sendMessagePromise({ type: D + "entity_groups_list", entry_id: entryId })
+          .catch(() => ({ entity_groups: [] })),
       ]);
       this._records = recRes.records || [];
       this._demands = demRes.demands || [];
       this._staged = {
         groups: (gl.groups || []).map(groupFromWs),
         thresholds: (gl.thresholds || []).map(thresholdFromWs),
+        entityGroups: ((egRes && egRes.entity_groups) || []).map(normalizeEntityGroup),
       };
       this._deletedGroups = [];
+      this._deletedEntityGroups = [];
+      this._egEditing = null;
+      this._egDraft = null;
       this._actuation = !!gl.actuation_enabled;
       this._semantics = gl.semantics || "";
       // Fault sensors: registry unique_id "{entry_id}_fault_{group_id}".
@@ -429,7 +453,8 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       this._showValidation = true;
       this._notice = "";
       const first = detailed[0];
-      this._tab = first.ti !== undefined ? "thresholds" : "rules";
+      this._tab = first.ti !== undefined ? "thresholds"
+        : first.scope === "entityGroup" ? "egroups" : "rules";
       if (first.ri !== undefined) {
         const rule = (this._staged.groups[first.gi] || {}).rules?.[first.ri];
         if (rule) this._openRule = rule._seq;
@@ -441,6 +466,15 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       return;
     }
     try {
+      // Save order (plan D5): entity groups first — rule saves validate
+      // action.group references only after the groups exist.
+      for (const g of this._staged.entityGroups || []) {
+        await this._hass.connection.sendMessagePromise({
+          type: D + "entity_group_save",
+          entry_id: entryId,
+          ...entityGroupToSave(g),
+        });
+      }
       await this._hass.connection.sendMessagePromise({
         type: D + "thresholds_save",
         entry_id: entryId,
@@ -451,6 +485,11 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           type: D + "group_delete", entry_id: entryId, group_id: gid,
         });
       }
+      for (const gid of this._deletedEntityGroups) {
+        await this._hass.connection.sendMessagePromise({
+          type: D + "entity_group_delete", entry_id: entryId, group_id: gid,
+        });
+      }
       for (const g of this._staged.groups) {
         await this._hass.connection.sendMessagePromise({
           type: D + "group_save", entry_id: entryId, group: groupToSave(g),
@@ -459,6 +498,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       this._validation = [];
       this._showValidation = false;
       this._deletedGroups = [];
+      this._deletedEntityGroups = [];
     } catch (e) {
       const msg = (e && e.message) || String(e);
       if (e && e.code === "claim_conflict") {
@@ -466,6 +506,13 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         this._notice = parsed.entity
           ? `儲存失敗——驅動目標衝突：${parsed.entity}（${parsed.groups.join("／")}）。一個目標只能有一個群組。`
           : "儲存失敗：" + msg;
+      } else if (e && e.code === "group_in_use") {
+        const parsed = parseGroupInUseConflict(msg);
+        this._notice = parsed.groupId
+          ? `儲存失敗——實體群組「${parsed.groupId}」仍被引用：${parsed.refs.map((r) => `${r.group}／${r.rule}`).join("、")}。請先移除引用。`
+          : "儲存失敗：" + msg;
+      } else if (e && e.code === "unknown_entity_group") {
+        this._notice = "儲存失敗——動作引用了不存在的實體群組：" + msg;
       } else {
         this._notice = "儲存失敗：" + msg;
       }
@@ -653,6 +700,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     if (this._tab === "overview") parts.push(this._renderOverview());
     else if (this._tab === "rules") parts.push(this._renderRulesTab());
     else if (this._tab === "thresholds") parts.push(this._renderThresholdsTab());
+    else if (this._tab === "egroups") parts.push(this._renderEntityGroupsTab());
     else if (this._tab === "records") parts.push(this._renderRecordsTab());
     else parts.push(this._renderAboutTab());
     this._el.innerHTML = parts.join("");
@@ -823,9 +871,17 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     </div>`;
     if (this._sensorQuery.trim()) {
       const hits = groupsReferencingSensor(this._staged.groups, this._sensorQuery);
-      html += hits.length
-        ? `<div class="row muted">影響：${hits.map((g) => esc(g.name || g.id)).join("、")}</div>`
-        : `<div class="row muted">沒有群組.reference ${esc(this._sensorQuery)}</div>`;
+      const viaRefs = sensorViaGroupRefs(
+        this._staged.entityGroups || [], this._staged.groups, this._sensorQuery);
+      if (!hits.length && !viaRefs.length) {
+        html += `<div class="row muted">沒有群組.reference ${esc(this._sensorQuery)}</div>`;
+      }
+      if (hits.length) {
+        html += `<div class="row muted">影響：${hits.map((g) => esc(g.name || g.id)).join("、")}</div>`;
+      }
+      for (const v of viaRefs) {
+        html += `<div class="row muted">經群組「${esc(v.gname)}」：規則「${esc(v.ruleName)}」（${esc(v.rgroupName)}）以群組驅動，成員含 ${esc(this._sensorQuery)}</div>`;
+      }
     }
     html += `<div class="ov-grid">`;
     this._staged.groups.forEach((g, gi) => {
@@ -1054,7 +1110,15 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         <span class="muted">#${j + 1}</span>
         <select data-act="a-kind" data-gi="${gi}" data-i="${ri}" data-j="${j}">${ACTION_KINDS.map((k) => `<option value="${k}"${a.kind === k ? " selected" : ""}>${esc(ACTION_LABELS[k] || k)}</option>`).join("")}</select>`;
       if (ACTUATION_KINDS.includes(a.kind)) {
-        html += this._entField("act", gi, ri, j, "", a.target, "點擊選擇 cover／switch…");
+        const useGroup = !!String(a.group || "").trim();
+        html += `<span class="seg" title="目標類型：單一 entity 或實體群組（互斥）">`
+          + `<button type="button" class="seg-b${useGroup ? "" : " on"}" data-act="a-tmode" data-mode="entity" data-gi="${gi}" data-i="${ri}" data-j="${j}">實體</button>`
+          + `<button type="button" class="seg-b${useGroup ? " on" : ""}" data-act="a-tmode" data-mode="group" data-gi="${gi}" data-i="${ri}" data-j="${j}">群組</button></span>`;
+        if (useGroup) {
+          html += this._egPill(a.group, gi, ri, j);
+        } else {
+          html += this._entField("act", gi, ri, j, "", a.target, "點擊選擇 cover／switch…");
+        }
         if (a.kind === "cover_set_position") {
           html += `<span class="muted">位置</span><input class="num" type="number" min="0" max="100" data-act="a-pos" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc((a.data || {}).position ?? "")}">`;
         }
@@ -1098,6 +1162,83 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       html += `<input class="txt" data-act="c-val" data-t="${key}" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(tgt.value)}" placeholder="值（數字或字串）">`;
     }
     return html;
+  }
+
+  // ------------------------------------------------------------ 實體群組
+  _renderEntityGroupsTab() {
+    const egs = this._staged.entityGroups || [];
+    const usage = entityGroupUsage(egs, this._staged.groups);
+    const warnings = groupEmptyWarnings(this._staged);
+    let html = `<div class="sec"><h3>實體群組（action 一次驅動多個 entity）<span style="flex:1"></span>
+      <span class="muted">規則 action 選群組→引擎展開逐成員驅動</span>
+      <button data-act="eg-add" class="btn">＋ 新增群組</button></h3>`;
+    html += `<table class="ft"><thead><tr><th>別名</th><th>成員數</th><th>成員</th><th>引用規則</th><th></th></tr></thead><tbody>`;
+    if (this._egEditing && this._egDraft) {
+      const d = this._egDraft;
+      const isNew = this._egEditing.mode === "new";
+      const eiForErr = isNew ? -1 : this._egEditing.ei;
+      const egErrs = this._errsAt((e) => e.scope === "entityGroup" && e.ei === eiForErr);
+      html += `<tr${egErrs ? ' class="tr-invalid"' : ""}>
+        <td><input style="width:150px" data-act="eg-name" value="${esc(d.name)}" placeholder="群組別名（例：全部上捲揚）">${this._errHint(egErrs)}
+          <div class="muted audit" style="margin-top:2px">ID: ${esc(d.id)}</div></td>
+        <td class="audit">${d.members.length}</td>
+        <td colspan="2">${d.members.length
+          ? d.members.map((m) => `<span class="eg-mem" title="${esc(m)}"><span>${esc(this._entLabelPlain(m))}</span><span class="ep-x" data-act="eg-member-del" data-m="${esc(m)}" title="移除">✕</span></span>`).join(" ")
+          : `<span class="muted">尚未選成員</span>`}
+          <button data-act="ep-open" data-kind="egmembers" data-gi="-1" data-i="-1" data-j="-1" data-ei="${eiForErr}" class="btn sec" style="margin-left:6px">＋ 選取成員</button></td>
+        <td style="white-space:nowrap"><button data-act="eg-save" class="btn">儲存</button> <button data-act="eg-cancel" class="btn sec">取消</button></td>
+      </tr>`;
+    }
+    egs.forEach((g, ei) => {
+      if (this._egEditing && this._egEditing.mode === "edit" && this._egEditing.ei === ei) return;
+      const n = normalizeEntityGroup(g);
+      const refs = usage[n.id] || [];
+      const empty = !n.members.length;
+      const rowErrs = this._errsAt((e) => e.scope === "entityGroup" && e.ei === ei);
+      const titleList = refs.map((r) => `${r.groupName}／${r.ruleName}`).join("、");
+      html += `<tr${rowErrs ? ' class="tr-invalid"' : ""}>
+        <td class="nm">${esc(n.name)}${empty ? ` <span class="badge cut" title="空群組——執行時記 no-members、不驅動任何 entity">⚠ 空</span>` : ""}${this._errHint(rowErrs)}</td>
+        <td class="audit">${n.members.length}</td>
+        <td>${n.members.length
+          ? n.members.map((m) => `<span class="eg-mem" title="${esc(m)}">${esc(this._entLabelPlain(m))}</span>`).join(" ")
+          : `<span class="audit">—</span>`}</td>
+        <td${refs.length ? ` title="${esc(titleList)}"` : ""}>${refs.length
+          ? `<span class="badge lane-c">${refs.length} 條規則</span>`
+          : `<span class="audit">未被引用</span>`}</td>
+        <td style="white-space:nowrap">
+          <button data-act="eg-edit" data-ei="${ei}" class="btn sec">編輯</button>
+          <button data-act="eg-del" data-ei="${ei}" class="btn danger">刪除</button></td>
+      </tr>`;
+    });
+    if (!this._egEditing && !egs.length) {
+      html += `<tr><td colspan="5" class="muted" style="padding:10px">尚無實體群組——按「＋ 新增群組」把數個 entity 定義成一個具名群組，規則 action 即可選該群組一次驅動全部成員。</td></tr>`;
+    }
+    html += `</tbody></table></div>`;
+    if (warnings.length) {
+      html += `<div class="row muted">⚠ ${warnings.map((w) => esc(w.text)).join("；")}</div>`;
+    }
+    return html;
+  }
+
+  _egPill(gid, gi, ri, j) {
+    const egs = this._staged.entityGroups || [];
+    const g = egs.find((x) => String((x || {}).id || "") === String(gid || ""));
+    const attrs = `data-kind="actgroup" data-gi="${gi}" data-i="${ri}" data-j="${j}"`;
+    if (!gid) {
+      return `<span class="ep-pill ep-pill-empty" data-act="ep-open" ${attrs} title="點擊選擇實體群組"><span class="ep-ph">點擊選擇實體群組…</span></span>`;
+    }
+    if (!g) {
+      return `<span class="ep-pill miss" data-act="ep-open" ${attrs} title="${esc(gid)}"><span class="ep-nm">⚠ 群組不存在</span><span class="ep-mono">${esc(gid)}</span></span>`;
+    }
+    const n = normalizeEntityGroup(g);
+    const prev = n.members.slice(0, 3).map((m) => this._entLabelPlain(m)).join("、");
+    const more = n.members.length > 3 ? ` 等${n.members.length}個` : "";
+    return `<span class="ep-pill" data-act="ep-open" ${attrs} title="${esc(n.members.join("、"))}">`
+      + `<span class="ep-ic">▦</span>`
+      + `<span class="ep-nm">${esc(n.name)}</span>`
+      + `<span class="ep-stb ${n.members.length ? "off" : "un"}">${n.members.length} 成員${n.members.length ? "" : "⚠"}</span>`
+      + (prev ? `<span class="ep-mono">${esc(prev + more)}</span>` : "")
+      + `<span class="ep-x" data-act="ep-clear" ${attrs} title="清除">✕</span></span>`;
   }
 
   // ---------------------------------------------------------------- 門檻值
@@ -1230,7 +1371,8 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       <li><strong>規則引用感測器</strong>：${refs.length ? refs.map((r) => this._entLabel(r)).join("、") : "（尚無）"}</li>
       <li><strong>Entity 顯示</strong>：規則中的 entity 以 friendly name 顯示（entity_id 收在 tooltip）；頁首「ID 附註」「狀態徽章」為兩個獨立開關，可疊加顯示，個人偏好存於瀏覽器（localStorage），全站預設由卡片設定 entity_detail_id／entity_detail_state 決定；entity 不存在時一律顯示 ID＋⚠，永不空白。</li>
       <li><strong>Entity 選擇器</strong>：感測器、動作目標與比較目標欄位以 pill 顯示（網域圖示＋名稱＋ID＋狀態徽章，✕ 一鍵清除）；點擊 pill 開啟選取窗——可用中文名稱或 entity_id 搜尋（比對結果高亮）、領域 chips 附數量、依網域分組並置頂最近使用；↑↓ 移動、Enter 選定、Esc 關閉；選取窗底部「⌨ 手動輸入 entity_id」保留自由輸入。總覽查詢欄維持文字輸入＋▾。</li>
-      <li><strong>儲存</strong>＝thresholds_save＋group_delete＋group_save 整份原子寫；存檔不觸發動作（避免 surprise-fire）；Dry-run 永不驅動。</li>
+      <li><strong>實體群組</strong>：action 可選一個實體群組取代單一目標——引擎展開後逐成員驅動（一個 action 一個 step，紀錄顯示 n/N 與逐成員回授）。全部成員回授達標才算確認；on_failure 為群組層級（失敗即停＝首個失敗後其餘成員跳過）；delay_after 整組完成後只套一次；空群組記錄 no-members、不驅動（警告徽章）；獨佔（one-target-one-group）在成員層級成立；被規則引用的群組無法刪除（group_in_use＋引用清單）。</li>
+      <li><strong>儲存</strong>＝entity_group_save＋thresholds_save＋group_delete＋entity_group_delete＋group_save 整份原子寫（實體群組先存，規則引用驗證在群組存在後才跑）；存檔不觸發動作（避免 surprise-fire）；Dry-run 永不驅動。</li>
     </ul></div></div>`;
     return html;
   }
@@ -1467,14 +1609,20 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
               this._closePicker();
               return;
             }
-            this._picker = {
+            const picker = {
               kind: node.getAttribute("data-kind"),
               gi: Number(node.getAttribute("data-gi")),
               ri: Number(node.getAttribute("data-i")),
               j: Number(node.getAttribute("data-j")),
               t: node.getAttribute("data-t") || "",
+              ei: Number(node.getAttribute("data-ei") || -1),
               query: "", domain: "all", act: "",
+              sel: new Set(),
             };
+            if (picker.kind === "egmembers" && this._egDraft) {
+              picker.sel = new Set(this._egDraft.members || []);
+            }
+            this._picker = picker;
             this._renderPicker();
           });
           break;
@@ -1518,6 +1666,95 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           });
           break;
         }
+        case "eg-add":
+          node.addEventListener("click", () => {
+            this._egEditing = { mode: "new" };
+            this._egDraft = { id: newEntityGroupId(), name: "", members: [] };
+            this._render();
+          });
+          break;
+        case "eg-edit": {
+          node.addEventListener("click", () => {
+            const ei = Number(node.getAttribute("data-ei"));
+            const g = (this._staged.entityGroups || [])[ei];
+            if (!g) return;
+            this._egEditing = { mode: "edit", ei };
+            this._egDraft = normalizeEntityGroup(g);
+            this._render();
+          });
+          break;
+        }
+        case "eg-cancel":
+          node.addEventListener("click", () => {
+            this._egEditing = null;
+            this._egDraft = null;
+            this._render();
+          });
+          break;
+        case "eg-save": {
+          node.addEventListener("click", () => {
+            const d = normalizeEntityGroup(this._egDraft);
+            if (!this._staged.entityGroups) this._staged.entityGroups = [];
+            if (this._egEditing && this._egEditing.mode === "edit") {
+              this._staged.entityGroups[this._egEditing.ei] = d;
+            } else {
+              this._staged.entityGroups.push(d);
+            }
+            this._egEditing = null;
+            this._egDraft = null;
+            this._markDirty();
+          });
+          break;
+        }
+        case "eg-name":
+          node.addEventListener("input", () => {
+            if (this._egDraft) this._egDraft.name = node.value;
+            noRerenderInput();
+          });
+          break;
+        case "eg-member-del":
+          node.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            const m = node.getAttribute("data-m");
+            if (this._egDraft) {
+              this._egDraft.members = (this._egDraft.members || []).filter((x) => x !== m);
+            }
+            this._render();
+          });
+          break;
+        case "eg-del": {
+          node.addEventListener("click", () => {
+            const ei = Number(node.getAttribute("data-ei"));
+            const g = (this._staged.entityGroups || [])[ei];
+            if (!g) return;
+            const n = normalizeEntityGroup(g);
+            const usage = entityGroupUsage(this._staged.entityGroups || [], this._staged.groups);
+            const refs = usage[n.id] || [];
+            if (refs.length) {
+              this._notice = `「${n.name || n.id}」仍被 ${refs.length} 條規則引用：${refs.map((r) => `${r.groupName}／${r.ruleName}`).join("、")}——請先移除引用。`;
+              this._render();
+              return;
+            }
+            this._deletedEntityGroups.push(n.id);
+            this._staged.entityGroups.splice(ei, 1);
+            this._markDirty();
+          });
+          break;
+        }
+        case "a-tmode":
+          node.addEventListener("click", () => {
+            const r = R(node);
+            if (!r) return;
+            const a = r.actions[Number(node.getAttribute("data-j"))];
+            const mode = node.getAttribute("data-mode");
+            if (mode === "group") {
+              a.target = ""; // mutual exclusion (★1)
+            } else {
+              a.group = "";
+            }
+            this._markDirty();
+          });
+          break;
         case "pick-entry":
           node.addEventListener("change", () => {
             this._config = {...this._config, entry_id: node.value};
@@ -1972,7 +2209,13 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     else if (kind === "ent") {
       const slot = t === "low" ? "low" : t === "high" ? "high" : "target";
       r.conditions.children[j][slot].entity = value;
-    } else r.actions[j].target = value;
+    } else if (kind === "actgroup") {
+      r.actions[j].group = value;
+      r.actions[j].target = ""; // mutual exclusion (★1)
+    } else {
+      r.actions[j].target = value;
+      r.actions[j].group = ""; // mutual exclusion (★1)
+    }
   }
 
   _loadRecents() {
@@ -2044,7 +2287,8 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       `[data-act="ep-open"][data-kind="${p.kind}"][data-gi="${p.gi}"][data-i="${p.ri}"][data-j="${p.j}"]${p.t ? `[data-t="${p.t}"]` : ""}`);
     if (!anchor) return;
     const rect = anchor.getBoundingClientRect();
-    const domains = p.kind === "act" ? ACT_PICKER_DOMAINS : p.kind === "query" ? [] : SENSOR_PICKER_DOMAINS;
+    const domains = (p.kind === "act" || p.kind === "egmembers") ? ACT_PICKER_DOMAINS
+      : p.kind === "query" || p.kind === "actgroup" ? [] : SENSOR_PICKER_DOMAINS;
     const all = entityCandidates(this._hass?.states || {}, domains, "");
     const counts = new Map();
     for (const c of all) counts.set(c.domain, (counts.get(c.domain) || 0) + 1);
@@ -2063,11 +2307,16 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     pop.style.left = Math.min(rect.left, window.innerWidth - 442) + "px";
     const chipHtml = (d, n, label) =>
       `<button type="button" class="ep-chip${p.domain === d ? " on" : ""}" data-ep-domain="${esc(d)}">${esc(label)} ${n}</button>`;
-    const chips = [chipHtml("all", all.length, "全部")];
-    for (const d of present) chips.push(chipHtml(d, counts.get(d), epDomainLabel(d).split("・")[0]));
-    const foot = p.kind === "query"
+    const chips = [];
+    if (p.kind !== "actgroup") {
+      chips.push(chipHtml("all", all.length, "全部"));
+      for (const d of present) chips.push(chipHtml(d, counts.get(d), epDomainLabel(d).split("・")[0]));
+    }
+    const foot = p.kind === "query" || p.kind === "actgroup"
       ? ""
-      : `<div class="ep-foot"><a data-ep="manual">⌨ 手動輸入 entity_id</a></div>`;
+      : p.kind === "egmembers"
+        ? `<div class="ep-foot"><input class="ep-manual-in" data-ep="eg-manual" placeholder="手動輸入 entity_id，Enter 加入所選"><span style="flex:1"></span><button type="button" class="btn" data-ep="eg-commit">新增所選（${p.sel.size}）</button></div>`
+        : `<div class="ep-foot"><a data-ep="manual">⌨ 手動輸入 entity_id</a></div>`;
     pop.innerHTML = `<input class="ep-search" data-ep="search" placeholder="搜尋名稱或 ID…（如：北1、rain、bei）" value="${esc(p.query)}">
       <div class="ep-chips">${chips.join("")}</div><div class="ep-list"></div>${foot}`;
     this.shadowRoot.appendChild(backdrop);
@@ -2107,6 +2356,20 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         `[data-act="ep-manual"][data-kind="${p.kind}"][data-gi="${p.gi}"][data-i="${p.ri}"][data-j="${p.j}"]${p.t ? `[data-t="${p.t}"]` : ""}`);
       if (inp) { inp.focus(); inp.select(); }
     });
+    const egMan = pop.querySelector('[data-ep="eg-manual"]');
+    if (egMan) egMan.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Enter") return;
+      ev.preventDefault();
+      const v = String(egMan.value || "").trim();
+      if (v) {
+        p.sel.add(v);
+        egMan.value = "";
+        this._renderPickerList(pop);
+        this._updateEgCommit(pop);
+      }
+    });
+    const egCommit = pop.querySelector('[data-ep="eg-commit"]');
+    if (egCommit) egCommit.addEventListener("click", () => this._commitEgMembers());
     this._renderPickerList(pop);
     search.focus();
     search.setSelectionRange(search.value.length, search.value.length);
@@ -2116,7 +2379,9 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     const p = this._picker;
     const listEl = pop.querySelector(".ep-list");
     if (!p || !listEl) return;
-    const domains = p.kind === "act" ? ACT_PICKER_DOMAINS : p.kind === "query" ? [] : SENSOR_PICKER_DOMAINS;
+    if (p.kind === "actgroup") { this._renderGroupPickerList(pop, listEl); return; }
+    const domains = (p.kind === "act" || p.kind === "egmembers") ? ACT_PICKER_DOMAINS
+      : p.kind === "query" ? [] : SENSOR_PICKER_DOMAINS;
     let cands = entityCandidates(this._hass?.states || {}, domains, p.query);
     if (p.domain && p.domain !== "all") cands = cands.filter((c) => c.domain === p.domain);
     const current = this._pickerCurrentValue();
@@ -2132,7 +2397,11 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       const chip = epStateChip(c.state);
       const unit = c.unit ? ` ${esc(c.unit)}` : "";
       const stb = chip.text ? `<span class="ep-stb ${chip.cls}">${esc(chip.text)}${unit}</span>` : "";
+      const selMark = p.kind === "egmembers"
+        ? `<span class="ep-selmark">${p.sel.has(c.id) ? "✓" : "＋"}</span>`
+        : "";
       return `<button type="button" class="ep-row${c.id === current ? " current" : ""}${c.id === p.act ? " act" : ""}" data-ep-pick="${esc(c.id)}">`
+        + selMark
         + `<span class="ep-ic ${esc(c.domain)}">${epDomainIcon(c.domain)}</span>`
         + `<span class="ep-tx"><span class="ep-n">${mark(c.name)}</span><span class="ep-i">${mark(c.id)}</span></span>`
         + stb + `</button>`;
@@ -2172,10 +2441,67 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       this._render();
       return;
     }
+    if (p.kind === "egmembers") {
+      // Multi-select mode: toggle within the session; commit via footer.
+      if (p.sel.has(id)) p.sel.delete(id); else p.sel.add(id);
+      const pop = this.shadowRoot.querySelector(".ep-pop");
+      if (pop) { this._renderPickerList(pop); this._updateEgCommit(pop); }
+      return;
+    }
     this._stageEnt(p.kind, p.gi, p.ri, p.j, p.t, id);
     this._pushRecent(id);
     this._manualEnt = null;
     this._markDirty();
+  }
+
+  _renderGroupPickerList(pop, listEl) {
+    const p = this._picker;
+    const egs = (this._staged.entityGroups || []).map(normalizeEntityGroup);
+    const q = String(p.query || "").trim().toLowerCase();
+    const rows = egs.filter((g) =>
+      !q || g.name.toLowerCase().includes(q) || g.id.toLowerCase().includes(q));
+    let html = "";
+    for (const g of rows) {
+      const prev = g.members.slice(0, 3).map((m) => this._entLabelPlain(m)).join("、");
+      const more = g.members.length > 3 ? ` 等${g.members.length}個` : "";
+      const empty = !g.members.length;
+      html += `<button type="button" class="ep-row" data-ep-gpick="${esc(g.id)}">`
+        + `<span class="ep-ic">▦</span>`
+        + `<span class="ep-tx"><span class="ep-n">${esc(g.name || g.id)}</span><span class="ep-i">${esc(g.id)}</span></span>`
+        + `<span class="ep-stb ${empty ? "un" : "off"}">${g.members.length} 成員${empty ? " ⚠" : ""}</span>`
+        + (prev ? `<span class="ep-mono">${esc(prev + more)}</span>` : "")
+        + `</button>`;
+    }
+    if (!rows.length) {
+      html = `<div class="ep-empty">沒有符合的實體群組——可先到「實體群組」分頁建立。</div>`;
+    }
+    listEl.innerHTML = html;
+    listEl.querySelectorAll("[data-ep-gpick]").forEach((row) =>
+      row.addEventListener("click", () => this._pickerPickGroup(row.getAttribute("data-ep-gpick"))));
+  }
+
+  _pickerPickGroup(gid) {
+    const p = this._picker;
+    if (!p) return;
+    this._stageEnt("actgroup", p.gi, p.ri, p.j, p.t, gid);
+    this._manualEnt = null;
+    this._markDirty();
+  }
+
+  _updateEgCommit(pop) {
+    const p = this._picker;
+    const btn = pop && pop.querySelector('[data-ep="eg-commit"]');
+    if (p && btn) btn.textContent = `新增所選（${p.sel.size}）`;
+  }
+
+  _commitEgMembers() {
+    const p = this._picker;
+    if (!p || !this._egDraft) { this._closePicker(); return; }
+    for (const id of p.sel) {
+      if (!this._egDraft.members.includes(id)) this._egDraft.members.push(id);
+    }
+    this._closePicker();
+    this._render();
   }
 
   _dispatchConfig() {

@@ -213,6 +213,7 @@ export function emptyAction() {
   return {
     kind: "device_turn_on",
     target: "",
+    group: "",
     service: "",
     event_type: "",
     data: {},
@@ -315,6 +316,8 @@ export function actionToSave(a) {
   const payload = {kind: action.kind};
   if (ACTUATION_KINDS.includes(action.kind)) {
     payload.target = action.target || "";
+    const grp = String(action.group || "").trim();
+    if (grp) payload.group = grp;
   }
   if (action.kind === "cover_set_position") {
     payload.data = {position: Number((action.data || {}).position) || 0};
@@ -454,6 +457,7 @@ export function actionFromWs(raw) {
   return {
     kind: ACTION_KINDS.includes(a.kind) ? a.kind : "device_turn_on",
     target: a.target || "",
+    group: a.group || "",
     service: a.service || "",
     event_type: a.event_type || "",
     data: a.data && typeof a.data === "object" ? {...a.data} : {},
@@ -577,13 +581,30 @@ function validateNode(node, tag, errors, loc) {
   children.forEach((c, ci) => validateCond(c, `${tag} 條件 #${ci + 1}`, errors, { ...loc, ci }));
 }
 
-function validateAction(a, tag, errors, loc) {
+function validateAction(a, tag, errors, loc, egIds) {
   if (!ACTION_KINDS.includes(a.kind)) {
     errors.push({ ...loc, field: "kind", text: `${tag}：動作類型無效` });
     return;
   }
-  if (ACTUATION_KINDS.includes(a.kind) && !String(a.target || "").trim()) {
-    errors.push({ ...loc, field: "target", text: `${tag}：請填目標 entity` });
+  const grp = String(a.group || "").trim();
+  if (ACTUATION_KINDS.includes(a.kind)) {
+    const hasTarget = !!String(a.target || "").trim();
+    if (!hasTarget && !grp) {
+      errors.push({ ...loc, field: "target", text: `${tag}：請填目標 entity 或選實體群組` });
+    }
+    if (hasTarget && grp) {
+      errors.push({ ...loc, field: "group", text: `${tag}：entity 與群組互斥——只能選一種` });
+    }
+    if (grp) {
+      if (!GROUP_ID_RE.test(grp)) {
+        errors.push({ ...loc, field: "group", text: `${tag}：群組 ID 格式無效（小寫英數字／底線）` });
+      }
+      if (egIds && !egIds.has(grp)) {
+        errors.push({ ...loc, field: "group", text: `${tag}：實體群組「${grp}」不存在——請先建立或改選` });
+      }
+    }
+  } else if (grp) {
+    errors.push({ ...loc, field: "group", text: `${tag}：此動作類型不支援實體群組` });
   }
   if (a.kind === "service_call" &&
       !/^[a-z0-9_]+\.[a-z0-9_]+$/.test(String(a.service || ""))) {
@@ -612,6 +633,26 @@ function validateAction(a, tag, errors, loc) {
  *  card, not as a WS error round-trip. */
 export function validateStagedDetailed(staged) {
   const errors = [];
+  // Entity groups（實體群組）: name required, id format/uniqueness. The id
+  // set also feeds action.group existence checks below (skipped for the
+  // legacy staged shape without entityGroups).
+  const egList = Array.isArray(staged.entityGroups) ? staged.entityGroups : null;
+  const egIds = egList ? new Set(egList.map((g) => String((g || {}).id || ""))) : null;
+  if (egList) {
+    const seenIds = new Set();
+    egList.forEach((g, ei) => {
+      const n = normalizeEntityGroup(g);
+      const tag = `實體群組 #${ei + 1}`;
+      if (!n.name) errors.push({ scope: "entityGroup", ei, field: "name", text: `${tag}：名稱必填` });
+      if (n.id && !GROUP_ID_RE.test(n.id)) {
+        errors.push({ scope: "entityGroup", ei, field: "id", text: `${tag}：群組 ID 格式無效（小寫英數字／底線）` });
+      }
+      if (n.id && seenIds.has(n.id)) {
+        errors.push({ scope: "entityGroup", ei, field: "id", text: `${tag}：群組 ID 重複` });
+      }
+      if (n.id) seenIds.add(n.id);
+    });
+  }
   (staged.thresholds || []).forEach((t, ti) => {
     const tag = `門檻值 #${ti + 1}`;
     const loc = { scope: "threshold", ti };
@@ -647,7 +688,7 @@ export function validateStagedDetailed(staged) {
       }
       validateNode(r.conditions, tag, errors, { scope: "condition", gi, ri });
       (r.actions || []).forEach((a, ai) => {
-        validateAction(a, `${tag} 動作 #${ai + 1}`, errors, { scope: "action", gi, ri, ai });
+        validateAction(a, `${tag} 動作 #${ai + 1}`, errors, { scope: "action", gi, ri, ai }, egIds);
       });
     });
   });
@@ -860,8 +901,26 @@ export function fmtHit(hit, labelEntity) {
 export function fmtActionStatus(a) {
   const status = STATUS_LABELS[a.status] || a.status || "?";
   const fb = a.feedback ? `・${FEEDBACK_LABELS[a.feedback] || a.feedback}` : "";
-  const detail = a.detail ? `（${a.detail}）` : "";
   const name = ACTION_LABELS[a.kind] || a.kind;
+  const members = Array.isArray(a.members) ? a.members : null;
+  if (members && members.length) {
+    // Group step (decision ★3): n/N summary + per-member marks. The group
+    // name rides in the backend detail ("entity group 'X' n/N"); ⚠ marks an
+    // executed-but-unconfirmed member (★2 negative path).
+    const gm = String(a.detail || "").match(/entity group '(.+?)' (\d+)\/(\d+)/);
+    const gname = gm ? gm[1] : "";
+    const ok = members.filter((m) => m && m.status === "executed").length;
+    const total = gm ? Number(gm[3]) : members.length;
+    const marks = members.map((m) => {
+      const t = String((m && m.target) || "").split(".").pop() || "?";
+      let mark = { executed: "✓", failed: "✗", skipped: "⊘" }[m && m.status] || "?";
+      if (m && m.status === "executed" && m.feedback === "unconfirmed") mark = "⚠";
+      const d = m && m.detail && m.status !== "executed" ? `(${m.detail})` : "";
+      return `${t} ${mark}${d}`;
+    });
+    return `${name} 群組「${gname}」${ok}/${total} ${status}${fb}：${marks.join(" / ")}`;
+  }
+  const detail = a.detail ? `（${a.detail}）` : "";
   const target = a.target ? ` ${a.target}` : "";
   return `${name}${target} ${status}${fb}${detail}`;
 }
@@ -1165,4 +1224,125 @@ export function parseClaimConflict(message) {
     groups: m[2].split("/").map((s) => s.trim()).filter(Boolean),
     raw: text,
   };
+}
+
+
+// ---------------------------------------------------------- entity groups（實體群組）
+
+/** Group ids mirror the backend's GROUP_ID_RE (^[a-z0-9_]{1,64}$). */
+export const GROUP_ID_RE = /^[a-z0-9_]{1,64}$/;
+
+/** Client-generated group id for NEW groups. The backend accepts an explicit
+ *  id, and generating it client-side lets actions reference the group before
+ *  the save round-trip (and keeps ids stable across rename edits). */
+export function newEntityGroupId() {
+  const bytes = new Uint8Array(6);
+  if (globalThis.crypto && globalThis.crypto.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return "g" + [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** Raw WS/staged entity group → clean {id, name, members} (trim, dedupe,
+ *  drop non-strings/empties — members keep picker order). */
+export function normalizeEntityGroup(raw) {
+  const g = raw && typeof raw === "object" ? raw : {};
+  const seen = new Set();
+  const members = [];
+  for (const x of Array.isArray(g.members) ? g.members : []) {
+    if (typeof x !== "string") continue;
+    const id = x.trim();
+    if (id && !seen.has(id)) { seen.add(id); members.push(id); }
+  }
+  return { id: String(g.id || "").trim(), name: String(g.name || "").trim(), members };
+}
+
+/** Staged entity group → WS entity_group_save payload. group_id is omitted
+ *  only for brand-new groups without a client-generated id (fallback path —
+ *  the card pre-generates via newEntityGroupId). */
+export function entityGroupToSave(g) {
+  const n = normalizeEntityGroup(g);
+  const payload = { name: n.name, members: n.members };
+  if (n.id) payload.group_id = n.id;
+  return payload;
+}
+
+/** Non-blocking warnings (decision ★6): an empty group executes as
+ *  no-members — the card warns, the engine records, nothing drives. */
+export function groupEmptyWarnings(staged) {
+  const out = [];
+  (staged.entityGroups || []).forEach((g, ei) => {
+    const n = normalizeEntityGroup(g);
+    if (!n.members.length) {
+      out.push({
+        scope: "entityGroup", ei,
+        text: `實體群組「${n.name || n.id || `#${ei + 1}`}」是空群組——執行時記 no-members、不驅動任何 entity（警告，不阻擋儲存）`,
+      });
+    }
+  });
+  return out;
+}
+
+/** Which rule actions drive which entity group → {gid: [{groupName, ruleName}]}
+ *  (delete-guard UI + the 實體群組 tab's reference column). */
+export function entityGroupUsage(entityGroups, groups) {
+  const usage = {};
+  for (const eg of entityGroups || []) {
+    const n = normalizeEntityGroup(eg);
+    if (n.id) usage[n.id] = [];
+  }
+  for (const g of groups || []) {
+    for (const r of g.rules || []) {
+      for (const a of r.actions || []) {
+        const gid = String(a.group || "");
+        if (gid && usage[gid]) {
+          usage[gid].push({ groupName: g.name || g.id || "", ruleName: r.name || r.id || "" });
+        }
+      }
+    }
+  }
+  return usage;
+}
+
+/** Overview query extension: sensor ∈ some group's members AND a rule action
+ *  drives that group → "經群組" references (the ★1 naming in the UI). */
+export function sensorViaGroupRefs(entityGroups, groups, sensorId) {
+  const want = String(sensorId || "").trim();
+  if (!want) return [];
+  const out = [];
+  for (const eg of entityGroups || []) {
+    const n = normalizeEntityGroup(eg);
+    if (!n.members.includes(want)) continue;
+    for (const g of groups || []) {
+      for (const r of g.rules || []) {
+        for (const a of r.actions || []) {
+          if (String(a.group || "") === n.id) {
+            out.push({
+              gid: n.id, gname: n.name,
+              ruleName: r.name || r.id || "", rgroupName: g.name || g.id || "",
+            });
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/** Parse the backend's group_in_use message → {groupId, refs, raw}.
+ *  Shape: "entity group <id> is still referenced by: <group> / <rule>; …
+ *  — remove those references first". */
+export function parseGroupInUseConflict(message) {
+  const text = String(message || "");
+  const m = text.match(/entity group (\S+) is still referenced by: (.+?) — remove/);
+  if (!m) return { groupId: "", refs: [], raw: text };
+  const refs = m[2].split(";").map((x) => x.trim()).filter(Boolean).map((pair) => {
+    const idx = pair.indexOf("/");
+    return idx < 0
+      ? { group: pair, rule: "" }
+      : { group: pair.slice(0, idx).trim(), rule: pair.slice(idx + 1).trim() };
+  });
+  return { groupId: m[1], refs, raw: text };
 }

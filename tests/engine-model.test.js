@@ -641,3 +641,178 @@ test("epSectionize: flat when ungrouped; recents + domain groups when grouped", 
   const grouped2 = epSectionize(cands, ["sensor.zzz"], ["sensor"], true);
   assert.equal(grouped2[0].header, "Sensor・感測器（2）");
 });
+
+// ---------- entity groups（實體群組，v0.5.0） ----------
+import {
+  GROUP_ID_RE, newEntityGroupId, normalizeEntityGroup, entityGroupToSave,
+  sensorViaGroupRefs, entityGroupUsage, groupEmptyWarnings,
+  parseGroupInUseConflict, actionFromWs,
+} from "../src/engine-model.js";
+
+test("newEntityGroupId: g + 12 hex chars, GROUP_ID_RE-valid, effectively unique", () => {
+  for (let i = 0; i < 20; i++) {
+    const id = newEntityGroupId();
+    assert.ok(GROUP_ID_RE.test(id), id);
+    assert.ok(id.startsWith("g"));
+    assert.equal(id.length, 13);
+  }
+  const ids = new Set(Array.from({ length: 60 }, () => newEntityGroupId()));
+  assert.ok(ids.size >= 55);
+});
+
+test("normalizeEntityGroup: trim + dedupe + drop non-strings/empties", () => {
+  const n = normalizeEntityGroup({
+    id: " eg1 ", name: " 上捲揚 ",
+    members: ["cover.a", "cover.a", " cover.b ", "", null, 42, ["x"]],
+  });
+  assert.deepEqual(n, { id: "eg1", name: "上捲揚", members: ["cover.a", "cover.b"] });
+});
+
+test("entityGroupToSave: group_id only when id present", () => {
+  assert.deepEqual(
+    entityGroupToSave({ id: "", name: "新群組", members: ["cover.a"] }),
+    { name: "新群組", members: ["cover.a"] });
+  assert.deepEqual(
+    entityGroupToSave({ id: "eg1", name: "舊", members: ["cover.a", "cover.a"] }),
+    { group_id: "eg1", name: "舊", members: ["cover.a"] });
+});
+
+test("emptyAction carries group; actionToSave writes group only for actuation when set", () => {
+  assert.equal(emptyAction().group, "");
+  const p1 = actionToSave({ ...emptyAction(), kind: "device_turn_on", target: "", group: "eg1" });
+  assert.equal(p1.group, "eg1");
+  assert.equal(p1.target, "");
+  const p2 = actionToSave({ ...emptyAction(), kind: "device_turn_on", target: "switch.a" });
+  assert.equal("group" in p2, false);
+  const p3 = actionToSave({ ...emptyAction(), kind: "fire_event", event_type: "x", group: "eg1" });
+  assert.equal("group" in p3, false);
+});
+
+test("actionFromWs roundtrips group", () => {
+  assert.equal(actionFromWs({ kind: "cover_close", group: "eg1" }).group, "eg1");
+  assert.equal(actionFromWs({ kind: "cover_close", target: "cover.a" }).group, "");
+});
+
+const egBase = { thresholds: [], groups: [] };
+const egRule = (actions) => ({
+  ...emptyRule(), name: "R",
+  conditions: { logic: "all", children: [{ kind: "state", sensor: "sensor.x", op: "eq", value: "v" }] },
+  actions,
+});
+const egValidate = (actions, entityGroups) =>
+  validateStaged({ ...egBase, groups: [{ ...emptyGroup(), name: "G", rules: [egRule(actions)] }], entityGroups });
+
+test("validateStaged: actuation target XOR group", () => {
+  const act = (over) => ({ ...emptyAction(), kind: "device_turn_on", ...over });
+  assert.ok(egValidate([act({ target: "", group: "" })]).some((t) => t.includes("請填目標 entity")));
+  const both = egValidate([act({ target: "switch.a", group: "eg1" })],
+    [{ id: "eg1", name: "G1", members: ["switch.a"] }]);
+  assert.ok(both.some((t) => t.includes("互斥")));
+  const okGroup = egValidate([act({ target: "", group: "eg1" })],
+    [{ id: "eg1", name: "G1", members: ["switch.a"] }]);
+  assert.deepEqual(okGroup, []);
+  const missing = egValidate([act({ target: "", group: "ghost" })],
+    [{ id: "eg1", name: "G1", members: [] }]);
+  assert.ok(missing.some((t) => t.includes("不存在")));
+  const badFmt = egValidate([act({ target: "", group: "Bad ID!" })], []);
+  assert.ok(badFmt.some((t) => t.includes("群組 ID")));
+  const nonAct = egValidate(
+    [{ ...emptyAction(), kind: "fire_event", event_type: "x", group: "eg1" }],
+    [{ id: "eg1", name: "G1", members: [] }]);
+  assert.ok(nonAct.some((t) => t.includes("不支援")));
+  // legacy shape without entityGroups: existence check skipped, format still checked
+  assert.deepEqual(egValidate([act({ target: "", group: "eg1" })]), []);
+  const legacyBad = egValidate([act({ target: "", group: "BAD" })]);
+  assert.ok(legacyBad.some((t) => t.includes("群組 ID")));
+});
+
+test("validateStagedDetailed: entity group name required + duplicate id", () => {
+  const e = validateStagedDetailed({
+    thresholds: [], groups: [],
+    entityGroups: [
+      { id: "", name: "", members: [] },
+      { id: "x1", name: "A", members: [] },
+      { id: "x1", name: "B", members: [] },
+    ],
+  });
+  assert.ok(e.some((x) => x.text.includes("名稱必填")));
+  assert.ok(e.some((x) => x.text.includes("ID 重複")));
+});
+
+test("groupEmptyWarnings: empty members warn (non-blocking), filled silent", () => {
+  const w = groupEmptyWarnings({
+    entityGroups: [
+      { id: "a", name: "空群組", members: [] },
+      { id: "b", name: "滿的", members: ["cover.x"] },
+    ],
+  });
+  assert.equal(w.length, 1);
+  assert.ok(w[0].text.includes("空群組"));
+  assert.deepEqual(groupEmptyWarnings({ entityGroups: [{ id: "b", name: "x", members: ["cover.x"] }] }), []);
+});
+
+test("entityGroupUsage: per-group reference list for delete guard UI", () => {
+  const usage = entityGroupUsage(
+    [{ id: "eg1", name: "上捲揚", members: ["cover.a"] }, { id: "eg2", name: "未用", members: [] }],
+    [
+      { name: "規則組A", rules: [
+        { name: "r1", actions: [{ kind: "cover_close", group: "eg1" }] },
+        { name: "r2", actions: [{ kind: "cover_close", group: "eg1" }] }] },
+      { name: "規則組B", rules: [
+        { name: "r3", actions: [{ kind: "cover_open", group: "eg2" }] }] },
+    ]);
+  assert.deepEqual(usage.eg1, [
+    { groupName: "規則組A", ruleName: "r1" },
+    { groupName: "規則組A", ruleName: "r2" }]);
+  assert.deepEqual(usage.eg2, [{ groupName: "規則組B", ruleName: "r3" }]);
+});
+
+test("sensorViaGroupRefs: member + action.group → via-group reference", () => {
+  const refs = sensorViaGroupRefs(
+    [{ id: "eg1", name: "上捲揚", members: ["sensor.rain", "cover.a"] }],
+    [{ name: "規則組A", rules: [{ name: "r1", actions: [{ kind: "cover_close", group: "eg1" }] }] }],
+    "sensor.rain");
+  assert.deepEqual(refs, [{ gid: "eg1", gname: "上捲揚", ruleName: "r1", rgroupName: "規則組A" }]);
+  assert.deepEqual(sensorViaGroupRefs(
+    [{ id: "eg1", name: "x", members: ["cover.a"] }], [], "sensor.rain"), []);
+});
+
+test("fmtActionStatus: group members summary with per-member marks", () => {
+  const s = fmtActionStatus({
+    kind: "cover_close", status: "executed", feedback: "confirmed",
+    detail: "entity group '上捲揚' 3/3",
+    members: [
+      { target: "cover.north_up", status: "executed", feedback: "confirmed" },
+      { target: "cover.north_down", status: "executed", feedback: "confirmed" },
+      { target: "cover.east_up", status: "executed", feedback: "unconfirmed" },
+    ],
+  });
+  assert.ok(s.includes("群組「上捲揚」"), s);
+  assert.ok(s.includes("3/3"), s);
+  assert.ok(s.includes("north_up ✓"), s);
+  assert.ok(s.includes("east_up ⚠"), s);
+  const s2 = fmtActionStatus({
+    kind: "cover_close", status: "failed",
+    detail: "entity group 'g' 1/3; cover.b: boom",
+    members: [
+      { target: "cover.a", status: "executed" },
+      { target: "cover.b", status: "failed", detail: "boom" },
+      { target: "cover.c", status: "skipped", detail: "sequence aborted" },
+    ],
+  });
+  assert.ok(s2.includes("1/3"), s2);
+  assert.ok(s2.includes("b ✗(boom)"), s2);
+  assert.ok(s2.includes("c ⊘(sequence aborted)"), s2);
+});
+
+test("parseGroupInUseConflict: id + reference pairs", () => {
+  const p = parseGroupInUseConflict(
+    "entity group egtest01 is still referenced by: EG規則組 / EG：下雨關閉群組 — remove those references first");
+  assert.equal(p.groupId, "egtest01");
+  assert.deepEqual(p.refs, [{ group: "EG規則組", rule: "EG：下雨關閉群組" }]);
+  const p2 = parseGroupInUseConflict(
+    "entity group g1 is still referenced by: A / r1; B / r2 — remove those references first");
+  assert.deepEqual(p2.refs, [{ group: "A", rule: "r1" }, { group: "B", rule: "r2" }]);
+  assert.deepEqual(parseGroupInUseConflict("something else"),
+    { groupId: "", refs: [], raw: "something else" });
+});
