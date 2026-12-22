@@ -1568,10 +1568,10 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     });
     html += `</div></div>`;
     html += `<div class="sec"><h3>說明</h3><div class="doc"><ul>
-      <li><strong>雙軌語義</strong>：控制軌（含驅動類動作）＝first-match 有序鏈——每群組每輪只有一條勝出，其餘標記為遮蔽；研判軌（無驅動類動作）＝evaluate-all，全部命中都記錄＋發事件。</li>
+      <li><strong>雙軌語義</strong>：控制軌（含驅動類動作）＝first-match 有序鏈，依驅動目標劃分（v0.7.0）——目標與先手勝出規則重疊（實體群組展開為成員比對）才標記為遮蔽；目標不相涉的規則同一輪可全部執行；研判軌（無驅動類動作）＝evaluate-all，全部命中都記錄＋發事件。</li>
       <li><strong>D5 驅動開關</strong>（entry 級，預設關）：關＝只研判＋記錄，驅動類動作顯示「僅記錄」；研判類動作（服務／事件）不受 D5 閘控。</li>
       <li><strong>群組自動控制</strong>（auto_master，決策6）：手動＝控制軌暫停（研判軌仍記錄）；模式切換永不立即驅動——下次評估才接手。整合同時投射每群組一個 switch entity（同一條語義、兩個表面）。</li>
-      <li><strong>episode 锁存</strong>：水位規則每個符合 episode 只 fire 一次，停止符合才 re-arm；邊緣規則每次穿越只 fire 一次。</li>
+      <li><strong>episode 鎗存</strong>：水位規則每個符合 episode 只 fire 一次，停止符合才 re-arm；邊緣規則每次穿越只 fire 一次。</li>
       <li><strong>持續時間／cooldown</strong>：條件持續 N 秒才驅動；cooldown＝動作最小間隔（預設 ${DEFAULT_COOLDOWN}s）。</li>
       <li><strong>最大運轉截止</strong>：引擎自己開始的運轉超過上限且條件仍成立→自動反向/停止＋截止記錄＋事件（絕不二次觸發）。</li>
       <li><strong>回授驗證</strong>：驅動後等待目標回報預期狀態（15s 窗口）；未確認只記錄「回授未確認」——絕不聲稱已停止。</li>
