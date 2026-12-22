@@ -26,6 +26,11 @@ npm test           # node --test（model 層單元測試）
 npm run build      # → uninus-greenhouse-rule-engine-card.js
 ```
 
+版本 0.9.0 —「資料」分頁＋匯出解耦＋備份檔下載（2026-12-23）：新分頁收攏
+匯出／匯入＋自動備份（工具列兩按鈕移除）；匯出範圍新增「僅門檻值」（只匯出
+門檻值、group_ids=[]，門檻模式強制全部）；備份區新增「立即備份」＋
+備份檔下載列表（WS backup_download→Blob）。自動儲存開關評估後留工具列
+（編輯行為狀態、隨 edit 可見）。需後端 v0.6.0+（下載/立即備份）。
 版本 0.8.1 — 備份面板讀值修正（2026-12-23）：v0.8.0 面板開表時用 config_entries
 REST/WS 讀 options——但此 HA 版本兩個端點都不回傳 options→表單永遠
 顯示預設值→（且空白儲存會靜默重置真實設定）。修正：開表改抓

@@ -273,6 +273,7 @@ const TABS = [
   ["thresholds", "門檻值"],
   ["egroups", "實體群組"],
   ["records", "紀錄"],
+  ["data", "資料"],
   ["about", "說明"],
 ];
 
@@ -303,7 +304,6 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._demands = [];
     this._recFilter = "all";
     this._faultEntities = {};
-    this._ioOpen = false;
     this._ioImport = null;
     this._ioScope = "all"; // "all" | "one" | "custom"
     this._ioGroup = "";
@@ -319,12 +319,12 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._notice = "";
     this._storageHealth = null; // v0.4.3 storage_health view (null = old backend)
     this._autoSaveTimer = null; // v0.7.0 pending auto-save debounce
-    // v0.8.0 backup settings panel (writes the SAME entry options as the
-    // native options flow — one source of truth, actuation preserved).
-    this._backupOpen = false;
+    // v0.8.x backup settings (v0.9.0: lives in the 資料 tab — writes the
+    // SAME entry options as the native options flow, actuation preserved).
     this._backupForm = null;
     this._backupSaving = false;
     this._backupLoadErr = "";
+    this._backupFiles = [];
     this._loading = true;
     this._sensorQuery = "";
     this._tplKey = TEMPLATES[0].key;
@@ -449,6 +449,9 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     }
     this._loading = false;
     this._render();
+    // v0.9.0: the 資料 tab shows live backup state — refresh it when it's
+    // the visible tab (entry switch, post-save reloads, …).
+    if (this._tab === "data") this._refreshDataTab();
   }
 
   _markDirty() {
@@ -752,20 +755,16 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       `<label class="ck" title="自動儲存：編輯後靜置 3 秒自動儲存；驗證錯誤時暫緩並顯示原因（個人偏好，存於本瀏覽器）"><input type="checkbox" data-act="autosave-toggle"${this._autoSaveEnabled() ? " checked" : ""}>自動儲存</label>`,
       `<span style="flex:1"></span>`,
       `<button data-act="toggle-d5" class="${this._actuation ? "warn" : "sec"}">${this._actuation ? "關閉驅動" : "開啟驅動"}</button>`,
-      `<button data-act="backup-toggle" class="btn sec">備份</button>`,
-      `<button data-act="io-toggle" class="btn sec">匯出／匯入</button>`,
       `<button data-act="reload" class="btn sec">重新載入</button>`,
       `<button data-act="save" class="btn">${this._dirty ? "儲存 ●" : "儲存"}</button>`,
       `</div>`
     );
     if (this._notice) {
-      const okNotice = /^(已儲存|自動儲存|備份設定已儲存|已匯出|已匯入|收編門檻已更新|共用需求 .* 已(武裝|解除武裝))/;
+      const okNotice = /^(已儲存|自動儲存|備份設定已儲存|已立即備份|已匯出|已匯入|收編門檻已更新|共用需求 .* 已(武裝|解除武裝))/;
       parts.push(`<div class="${okNotice.test(this._notice) ? "ok" : "err"}">${esc(this._notice)}</div>`);
     }
     parts.push(this._renderValidationSummary());
     parts.push(this._renderStorageAlert());
-    if (this._ioOpen) parts.push(this._renderIoPanel());
-    parts.push(this._renderBackupPanel());
     parts.push(`<div class="tabs">`);
     TABS.forEach(([key, label]) => {
       parts.push(
@@ -778,6 +777,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     else if (this._tab === "thresholds") parts.push(this._renderThresholdsTab());
     else if (this._tab === "egroups") parts.push(this._renderEntityGroupsTab());
     else if (this._tab === "records") parts.push(this._renderRecordsTab());
+    else if (this._tab === "data") parts.push(this._renderDataTab());
     else parts.push(this._renderAboutTab());
     this._el.innerHTML = parts.join("");
     this._bind();
@@ -1518,6 +1518,30 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
   }
 
   // ------------------------------------------------------------- 匯出／匯入
+  _renderDataTab() {
+    // v0.9.0: 資料 tab — export/import + backup sections in one place.
+    return this._renderIoPanel() + this._renderBackupPanel();
+  }
+
+  async _loadBackupList() {
+    const entryId = this._entryId;
+    if (!entryId || !this._hass) return;
+    try {
+      const res = await this._hass.connection.sendMessagePromise({
+        type: D + "backup_list", entry_id: entryId,
+      });
+      this._backupFiles = (res && res.files) || [];
+    } catch {
+      this._backupFiles = [];
+    }
+  }
+
+  async _refreshDataTab() {
+    await this._loadBackupOptions();
+    await this._loadBackupList();
+    this._render();
+  }
+
   async _loadBackupOptions() {
     const entryId = this._entryId;
     if (!entryId || !this._hass) return;
@@ -1552,13 +1576,13 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
   _renderBackupPanel() {
     if (!this._backupOpen) return "";
     const h = this._storageHealth || {};
-    let html = `<div class="sec"><h3>備份設定<span style="flex:1"></span>` +
-      `<button data-act="backup-close" class="btn sec">關閉</button></h3>`;
+    let html = `<div class="sec"><h3>自動備份</h3>`;
     html += `<div class="row"><span class="muted">狀態</span>` +
       `<span class="chip ${h.backup_enabled ? "on" : ""}">${h.backup_enabled ? "已啟用" : "未啟用"}</span>` +
       `<span class="muted">備份檔：${h.backup_files == null ? 0 : h.backup_files} 組</span>` +
-      `<span class="muted" style="flex-basis:100%">上次備份：${h.last_backup && h.last_backup.path ? esc(String(h.last_backup.path).split(/[\\/]/).pop()) : "無"}</span>` +
-      `</div>`;
+      `<span style="flex:1"></span>` +
+      `<button data-act="backup-now" class="btn sec">立即備份</button></div>` +
+      `<div class="row"><span class="muted" style="flex-basis:100%">上次備份：${h.last_backup && h.last_backup.path ? esc(String(h.last_backup.path).split(/[\\/]/).pop()) : "無"}</span></div>`;
     if (this._backupLoadErr) {
       html += `<div class="err">讀取設定失敗：${esc(this._backupLoadErr)}</div></div>`;
       return html;
@@ -1579,7 +1603,21 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     html += `<div class="row"><span style="flex:1"></span>` +
       `<button data-act="backup-cancel" class="btn sec">取消</button>` +
       `<button data-act="backup-save" class="btn"${this._backupSaving ? " disabled" : ""}>${this._backupSaving ? "儲存中…" : "儲存"}</button>` +
-      `</div></div>`;
+      `</div>`;
+    // Download list (backend v0.6.0): this entry's backup files, newest
+    // first — each downloads through the card (WS → Blob → browser save).
+    const files = this._backupFiles || [];
+    html += `<div class="row"><span class="muted">備份檔（最新優先，點「下載」存到瀏覽器）</span></div>`;
+    if (!files.length) {
+      html += `<div class="row"><span class="muted">（尚無備份檔）</span></div>`;
+    }
+    for (const row of files) {
+      const kb = row.size ? `${(row.size / 1024).toFixed(1)} KB` : "";
+      html += `<div class="row"><span class="muted" style="flex:1">${esc(row.name)}</span>` +
+        `<span class="muted">${kb}</span>` +
+        `<button data-act="backup-download" data-name="${esc(row.name)}" class="btn sec">下載</button></div>`;
+    }
+    html += `</div>`;
     return html;
   }
 
@@ -1587,9 +1625,9 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     const groups = this._staged.groups || [];
     const customEmpty = this._ioScope === "custom" && !this._ioCustomIds.length;
     const oneEmpty = this._ioScope === "one" && !this._ioGroup;
-    let html = `<div class="sec"><h3>匯出／匯入<span style="flex:1"></span><button data-act="io-close" class="btn sec">關閉</button></h3>`;
+    let html = `<div class="sec"><h3>匯出／匯入</h3>`;
     html += `<div class="row"><span class="muted">匯出範圍</span>`;
-    for (const [key, label] of [["all", "全部群組"], ["one", "單一群組"], ["custom", "自訂勾選"]]) {
+    for (const [key, label] of [["all", "全部群組"], ["one", "單一群組"], ["custom", "自訂勾選"], ["thonly", "僅門檻值"]]) {
       html += `<label class="ck"><input type="radio" name="io-scope" data-act="io-scope" value="${key}"${this._ioScope === key ? " checked" : ""}>${label}</label>`;
     }
     if (this._ioScope === "one") {
@@ -1603,12 +1641,17 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       });
     }
     html += `</div>`;
+    const thOnly = this._ioScope === "thonly";
     html += `<div class="row"><span class="muted">門檻值</span>`;
     for (const [key, label] of [["all", "全部"], ["referenced", "僅選中群組引用"], ["none", "不匯出"]]) {
-      html += `<label class="ck"><input type="radio" name="io-thmode" data-act="io-thmode" value="${key}"${this._ioThresholdMode === key ? " checked" : ""}>${label}</label>`;
+      // 僅門檻值 mode exports thresholds only — the mode radios are moot
+      // (forced to 全部), so they render disabled rather than lying.
+      const thChecked = (thOnly ? "all" : this._ioThresholdMode) === key ? " checked" : "";
+      const thDis = thOnly ? " disabled" : "";
+      html += `<label class="ck"><input type="radio" name="io-thmode" data-act="io-thmode" value="${key}"${thChecked}${thDis}>${label}</label>`;
     }
     html += `<span style="flex:1"></span><button data-act="io-export" class="btn"${customEmpty || oneEmpty ? " disabled" : ""}>匯出 JSON</button></div>`;
-    html += `<div class="row muted">匯出取自伺服器目前狀態，未儲存的變更不會包含。門檻值只匯出「僅引用」時，匯入後未被選中群組引用的門檻不會保留。</div>`;
+    html += `<div class="row muted">匯出取自伺服器目前狀態，未儲存的變更不會包含。「僅門檻值」只匯出全部門檻值、不含群組；檔案一律附實體群組（匯入依 id 合併）。門檻值選「僅選中群組引用」時，未被引用的門檻不會保留。</div>`;
     html += `<div class="row">
       <button data-act="io-pick" class="btn sec">選擇匯入檔案…</button>
       <input type="file" accept=".json,application/json" style="display:none" data-act="io-file">
@@ -1646,11 +1689,12 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     }
     try {
       const groupIds = this._ioScope === "all" ? undefined
+        : this._ioScope === "thonly" ? [] // empty list = zero groups (partial)
         : this._ioScope === "one" ? [this._ioGroup] : [...this._ioCustomIds];
       const bundle = await this._hass.connection.sendMessagePromise({
         type: D + "engine_export", entry_id: entryId,
         ...(groupIds ? { group_ids: groupIds } : {}),
-        threshold_mode: this._ioThresholdMode,
+        threshold_mode: this._ioScope === "thonly" ? "all" : this._ioThresholdMode,
       });
       const title = (this._entries || []).find((e) => e.entry_id === entryId);
       const partial = bundle.partial || groupIds || this._ioThresholdMode !== "all";
@@ -1773,6 +1817,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           node.addEventListener("click", () => {
             this._tab = node.getAttribute("data-tab") || "overview";
             this._render();
+            if (this._tab === "data") this._refreshDataTab();
           });
           break;
         case "goto-error": {
@@ -1977,21 +2022,50 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
             this._render();
           });
           break;
-        case "backup-toggle":
-          node.addEventListener("click", async () => {
-            this._backupOpen = !this._backupOpen;
-            this._backupForm = null;
-            this._backupLoadErr = "";
-            this._render();
-            if (this._backupOpen) await this._loadBackupOptions();
-            this._render();
-          });
-          break;
-        case "backup-close":
         case "backup-cancel":
           node.addEventListener("click", () => {
-            this._backupOpen = false;
-            this._render();
+            // Discard form edits: reload the live values.
+            this._refreshDataTab();
+          });
+          break;
+        case "backup-now":
+          node.addEventListener("click", async () => {
+            const entryId = this._entryId;
+            if (!entryId || !this._hass) return;
+            try {
+              const res = await this._hass.connection.sendMessagePromise({
+                type: D + "backup_now", entry_id: entryId,
+              });
+              if (res && res.ok) {
+                this._notice = `已立即備份：${String(res.path || "").split(/[\\/]/).pop()}。`;
+              } else {
+                this._notice = "立即備份跳過——儲存降級中（先修復儲存異常）";
+              }
+            } catch (e) {
+              this._notice = "立即備份失敗：" + String((e && e.message) || e);
+            }
+            await this._refreshDataTab();
+          });
+          break;
+        case "backup-download":
+          node.addEventListener("click", async () => {
+            const name = node.getAttribute("data-name");
+            const entryId = this._entryId;
+            if (!name || !entryId || !this._hass) return;
+            try {
+              const res = await this._hass.connection.sendMessagePromise({
+                type: D + "backup_download", entry_id: entryId, name,
+              });
+              const blob = new Blob([res.content], { type: "application/json" });
+              const a = document.createElement("a");
+              a.href = URL.createObjectURL(blob);
+              a.download = name;
+              a.click();
+              setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+            } catch (e) {
+              this._notice = "下載失敗：" + String((e && e.message) || e);
+              this._render();
+            }
           });
           break;
         case "backup-enabled":
@@ -2039,12 +2113,11 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
                 });
               await this._loadState();
               this._notice = "備份設定已儲存。";
-              this._backupOpen = false;
             } catch (e) {
               this._notice = "儲存失敗：" + String((e && e.message) || e);
             }
             this._backupSaving = false;
-            this._render();
+            await this._refreshDataTab();
           });
           break;
         case "reload":
@@ -2418,20 +2491,6 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           node.addEventListener("click", () => this._loadState());
           break;
         // --- io
-        case "io-toggle":
-          node.addEventListener("click", () => {
-            this._ioOpen = !this._ioOpen;
-            this._ioImport = null;
-            this._render();
-          });
-          break;
-        case "io-close":
-          node.addEventListener("click", () => {
-            this._ioOpen = false;
-            this._ioImport = null;
-            this._render();
-          });
-          break;
         case "io-scope":
           node.addEventListener("change", () => {
             this._ioScope = node.value;
