@@ -10,7 +10,8 @@ import {
   emptyStateCondition, emptyAction, emptyThreshold, emptyTarget, moveItem,
   groupToSave, ruleToSave, actionToSave, thresholdToSave, condToSave,
   groupFromWs, thresholdFromWs, thresholdSelectOptions, validateStaged,
-  validateStagedDetailed, summarizeValidation,
+  validateStagedDetailed, summarizeValidation, entityCandidates,
+  entDetailParts, entStateTone,
   fmtHit, fmtActionStatus, isCutoffRecord, fmtCutoff, fmtSnapshot,
   fmtDemand, demandMemberText,
   templateSkeleton, templateToGroup, groupsReferencingSensor,
@@ -25,11 +26,67 @@ test("config: normalize + stub", () => {
   assert.equal(cfg.entry_id, "e1");
   assert.equal(cfg.entry_title, "T");
   assert.equal("junk" in cfg, false);
+  // entity display detail defaults: both off (compact mode)
+  assert.equal(cfg.entity_detail_id, false);
+  assert.equal(cfg.entity_detail_state, false);
+  const cfg2 = normalizeCardConfig({ entity_detail_id: true, entity_detail_state: "yes" });
+  assert.equal(cfg2.entity_detail_id, true);
+  assert.equal(cfg2.entity_detail_state, false); // only === true counts
   const d = normalizeCardConfig(null);
   assert.equal(d.type, CARD_TYPE);
   assert.equal(d.entry_id, "");
   assert.deepEqual(Object.keys(getStubCardConfig()), []); // stub must not carry a `type` (HA supplies the prefixed one)
   assert.equal(WS_PREFIX, "uninus_greenhouse_rule_engine/");
+});
+
+test("entDetailParts: compact default, independent toggles, missing fallback", () => {
+  const states = {
+    "cover.shang_juan_yang_bei_1": { state: "open", attributes: { friendly_name: "上捲揚(北1)" } },
+    "sensor.rain_state": { state: "沒下雨", attributes: {} },
+    "sensor.wind_speed": { state: "3.2", attributes: { friendly_name: "風速", unit_of_measurement: "m/s" } },
+  };
+  // compact: name primary, no id/state parts, id available for tooltip
+  const compact = entDetailParts(states, "cover.shang_juan_yang_bei_1", {});
+  assert.equal(compact.name, "上捲揚(北1)");
+  assert.equal(compact.id, "cover.shang_juan_yang_bei_1");
+  assert.equal(compact.missing, false);
+  assert.equal(compact.showId, false);
+  assert.equal(compact.showState, false);
+  // independent toggles: id only
+  const idOnly = entDetailParts(states, "sensor.rain_state", { id: true });
+  assert.equal(idOnly.showId, true);
+  assert.equal(idOnly.showState, false);
+  // state only: unit rides along
+  const stOnly = entDetailParts(states, "sensor.wind_speed", { state: true });
+  assert.equal(stOnly.showId, false);
+  assert.equal(stOnly.showState, true);
+  assert.equal(stOnly.state, "3.2");
+  assert.equal(stOnly.unit, "m/s");
+  // both
+  const both = entDetailParts(states, "sensor.wind_speed", { id: true, state: true });
+  assert.equal(both.showId && both.showState, true);
+  // no friendly_name → id is the name (never blank)
+  const noName = entDetailParts(states, "sensor.unknown_thing", { id: true, state: true });
+  assert.equal(noName.missing, true);
+  assert.equal(noName.name, "sensor.unknown_thing");
+  assert.equal(noName.showState, false); // missing never shows a state badge
+  // missing entity in compact mode still carries the id for the ⚠ render
+  const missCompact = entDetailParts(states, "cover.gone", {});
+  assert.equal(missCompact.missing, true);
+  assert.equal(missCompact.id, "cover.gone");
+  // empty id
+  assert.equal(entDetailParts(states, "", {}).id, "");
+  assert.equal(entDetailParts(null, "sensor.x", {}).missing, true);
+});
+
+test("entStateTone: open-family on, closed-family off, else neutral", () => {
+  assert.equal(entStateTone("open"), "on");
+  assert.equal(entStateTone("on"), "on");
+  assert.equal(entStateTone("closed"), "off");
+  assert.equal(entStateTone("off"), "off");
+  assert.equal(entStateTone("unavailable"), "");
+  assert.equal(entStateTone("沒下雨"), "");
+  assert.equal(entStateTone(""), "");
 });
 
 test("factories: defaults + unique seq", () => {
@@ -293,6 +350,30 @@ test("summarizeValidation: identical errors collapse by field+reason, count desc
   assert.equal(groups[1].count, 1);
 });
 
+test("entityCandidates: match by friendly name and id, domain filter, name sort", () => {
+  const states = {
+    "sensor.temp_a": {state: "25", attributes: {friendly_name: "東站溫度", unit_of_measurement: "°C"}},
+    "sensor.temp_b": {state: "26", attributes: {friendly_name: "北站溫度", unit_of_measurement: "°C"}},
+    "cover.shang_juan_yang_bei_1": {state: "open", attributes: {friendly_name: "北上捲簾 1"}},
+    "cover.shang_juan_yang_bei_2": {state: "closed", attributes: {friendly_name: "北上捲簾 2"}},
+    "switch.relay": {state: "on", attributes: {friendly_name: "繼電器"}},
+    "person.me": {state: "home", attributes: {friendly_name: "我"}},
+  };
+  // friendly-name search finds covers even though the id does not contain it
+  assert.deepEqual(entityCandidates(states, ["cover"], "北上捲簾 2").map((c) => c.id),
+    ["cover.shang_juan_yang_bei_2"]);
+  // id substring search
+  assert.equal(entityCandidates(states, ["cover"], "bei_1").length, 1);
+  // domain filter excludes person
+  assert.ok(!entityCandidates(states, ["sensor", "cover", "switch"], "").some((c) => c.domain === "person"));
+  // sorted by friendly name: 北站溫度 < 北上捲簾 1 (站 U+7AD9 < 上 U+4E0A? localeCompare zh decides) — assert both present and ids unique
+  const all = entityCandidates(states, ["sensor", "cover"], "");
+  assert.equal(all.length, 4);
+  assert.equal(all[0].name, "北上捲簾 1");
+  // empty query returns state + unit
+  assert.equal(entityCandidates(states, ["sensor"], "temp_a")[0].unit, "°C");
+});
+
 test("fmtHit: lane + marks + would_execute wording", () => {
   const hit = {
     rule_id: "r1", rule: "規則A", lane: "control",
@@ -314,6 +395,20 @@ test("fmtHit: lane + marks + would_execute wording", () => {
   assert.ok(shadowed.includes("已被先手規則遮蔽"));
   const cooldown = fmtHit({...hit, would_execute: false, actionable: false, cooldown_ok: false});
   assert.ok(cooldown.includes("cooldown 抑制中"));
+});
+test("fmtHit: optional entity labeler replaces raw ids, default stays exact", () => {
+  const hit = {
+    rule_id: "r1", rule: "規則A", lane: "control",
+    would_execute: true, actionable: true, shadowed: false,
+    conditions: [
+      {kind: "compare", sensor: "sensor.t", op: "gt", target: {threshold_id: "th1"}, current: 25.5, matched: true},
+    ],
+  };
+  // default: raw entity_id (diagnostics stay exact)
+  assert.ok(fmtHit(hit).includes("sensor.t"));
+  // labeler: friendly name shows instead
+  assert.ok(fmtHit(hit, (id) => (id === "sensor.t" ? "東區溫度" : id)).includes("東區溫度"));
+  assert.ok(!fmtHit(hit, (id) => (id === "sensor.t" ? "東區溫度" : id)).includes("sensor.t"));
 });
 
 test("record formatting: action status + cutoff + snapshot", () => {

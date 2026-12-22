@@ -119,6 +119,11 @@ export function normalizeCardConfig(config) {
     type: cfg.type || CARD_TYPE,
     entry_id: typeof cfg.entry_id === "string" ? cfg.entry_id : "",
     entry_title: typeof cfg.entry_title === "string" ? cfg.entry_title : "",
+    // Entity display detail (site-wide defaults; personal toggles live in
+    // localStorage and win when present). Both default off = compact mode
+    // (friendly name only, entity_id in the tooltip).
+    entity_detail_id: cfg.entity_detail_id === true,
+    entity_detail_state: cfg.entity_detail_state === true,
   };
 }
 
@@ -670,6 +675,75 @@ export function summarizeValidation(detailed) {
   return [...byKey.values()].sort((a, b) => b.count - a.count);
 }
 
+// ---------------------------------------------------------- entity display
+
+/** Resolve one entity reference for display (the resolver behind every
+ *  entity label in the card). Compact by default: the friendly name is the
+ *  primary text and the entity_id rides in the tooltip; showId/showState
+ *  add the id annotation and the live state badge independently. A missing
+ *  entity ALWAYS renders as its id with a ⚠ marker — never blank, even in
+ *  compact mode, because there is no name to show. */
+export function entDetailParts(states, entityId, detail) {
+  const id = String(entityId == null ? "" : entityId);
+  const d = detail || {};
+  const s = states ? states[id] : null;
+  if (!s || typeof s !== "object") {
+    return { id, name: id, state: "", unit: "", missing: true, showId: !!d.id, showState: false };
+  }
+  const attrs = s.attributes || {};
+  return {
+    id,
+    name: String(attrs.friendly_name || id),
+    state: s.state == null ? "" : String(s.state),
+    unit: String(attrs.unit_of_measurement || ""),
+    missing: false,
+    showId: !!d.id,
+    showState: !!d.state,
+  };
+}
+
+/** State badge tone class for the display resolver (open-family green,
+ *  off-family neutral; everything else stays neutral). */
+export function entStateTone(state) {
+  const s = String(state || "");
+  if (["open", "opening", "on", "home", "playing", "paused"].includes(s)) return "on";
+  if (["closed", "closing", "off", "idle", "stopped"].includes(s)) return "off";
+  return "";
+}
+
+// ---------------------------------------------------------- entity picker
+
+export const SENSOR_PICKER_DOMAINS = ["sensor", "input_number", "input_boolean", "input_select", "binary_sensor"];
+export const ACT_PICKER_DOMAINS = ["cover", "switch", "input_boolean", "fan", "light"];
+
+/** Entity candidates for the picker: filter by domain set, match the
+ *  query against entity_id AND friendly_name (the old datalist matched
+ *  only the id, so similar ids like ..._bei_1 / ..._bei_2 were
+ *  indistinguishable). Sorted by friendly name, then id. */
+export function entityCandidates(states, domains, query) {
+  const allowed = new Set(domains || []);
+  const q = String(query || "").trim().toLowerCase();
+  const out = [];
+  for (const [key, s] of Object.entries(states || {})) {
+    if (!s || typeof s !== "object") continue;
+    const entityId = s.entity_id || key;
+    if (!entityId) continue;
+    const domain = String(entityId).split(".")[0];
+    if (allowed.size && !allowed.has(domain)) continue;
+    const name = (s.attributes && s.attributes.friendly_name) || entityId;
+    if (q && !String(entityId).toLowerCase().includes(q) && !String(name).toLowerCase().includes(q)) continue;
+    out.push({
+      id: entityId,
+      name: String(name),
+      domain,
+      state: s.state,
+      unit: (s.attributes && s.attributes.unit_of_measurement) || "",
+    });
+  }
+  out.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  return out;
+}
+
 // ------------------------------------------------------- dry-run + records
 
 function targetText(c) {
@@ -680,7 +754,13 @@ function targetText(c) {
 }
 
 /** One-line zh-Hant summary of a dry-run hit (serialize_hit shape). */
-export function fmtHit(hit) {
+export function fmtHit(hit, labelEntity) {
+  // labelEntity: optional plain-text entity labeler (the card passes one so
+  // dry-run lines show friendly names per the display options). Default: the
+  // raw entity_id — diagnostics stay exact when no labeler is supplied.
+  const lbl = typeof labelEntity === "function"
+    ? labelEntity
+    : (id) => String(id == null ? "" : id);
   const lane = LANE_LABELS[hit.lane] || hit.lane || "";
   const conds = (hit.conditions || [])
     .map((c) => {
@@ -696,7 +776,7 @@ export function fmtHit(hit) {
       const current = c.current === null || c.current === undefined
         ? "unknown"
         : c.current;
-      return `${c.sensor || "?"} ${detail}（現值 ${current}）${mark}`;
+      return `${lbl(c.sensor) || "?"} ${detail}（現值 ${current}）${mark}`;
     })
     .join("；");
   let would;

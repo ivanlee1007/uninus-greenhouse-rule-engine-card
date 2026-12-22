@@ -60,10 +60,16 @@ import {
   thresholdSelectOptions,
   thresholdToSave,
   validateStagedDetailed, summarizeValidation,
+  entityCandidates, SENSOR_PICKER_DOMAINS, ACT_PICKER_DOMAINS,
+  entDetailParts, entStateTone,
 } from "./engine-model.js";
 
 const DOM = "uninus_greenhouse_rule_engine";
 const D = DOM + "/";
+// Personal entity-display preference (ID annotation / state badge toggles).
+// Site-wide defaults come from card config; whatever the user toggles here
+// wins for this browser until cleared.
+const ENT_DETAIL_KEY = "uninus-ec-entdetail";
 
 const esc = (s) =>
   String(s == null ? "" : s).replace(
@@ -120,6 +126,32 @@ const STYLES = `
   .rc tr.tr-invalid td { box-shadow: inset 3px 0 0 #b71c1c; }
   .rc tr.tr-invalid td.nm { color: #ff9d9d; }
   .rc .row.invalid { outline: 1px solid #8a2f2f; border-radius: 6px; }
+  .rc .ep-wrap { display: inline-flex; align-items: center; gap: 0; }
+  .rc .ep-wrap input { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+  .rc .ep-btn { padding: 4px 7px; border: 1px solid var(--divider-color, #4a505c); border-left: 0; border-radius: 0 6px 6px 0; background: var(--secondary-background-color, #262b33); cursor: pointer; color: var(--secondary-text-color, #9fb0c0); font-size: 12px; }
+  .rc .ep-btn:hover { color: var(--primary-color, #6db3f2); }
+  .rc .ep-backdrop { position: fixed; inset: 0; z-index: 998; background: transparent; }
+  .rc .ep-pop { position: fixed; z-index: 999; width: 380px; max-width: calc(100vw - 24px); max-height: 340px; display: flex; flex-direction: column; background: var(--card-background-color, #1c222b); border: 1px solid var(--divider-color, #4a505c); border-radius: 8px; box-shadow: 0 8px 28px rgba(0,0,0,.45); overflow: hidden; }
+  .rc .ep-search { margin: 8px; padding: 6px 8px; }
+  .rc .ep-chips { display: flex; gap: 4px; flex-wrap: wrap; padding: 0 8px 8px; }
+  .rc .ep-chip { padding: 2px 8px; border: 1px solid var(--divider-color, #4a505c); border-radius: 10px; background: transparent; color: var(--secondary-text-color, #9fb0c0); font-size: 12px; cursor: pointer; }
+  .rc .ep-chip.on { background: var(--primary-color, #1f6feb); color: #fff; border-color: var(--primary-color, #1f6feb); }
+  .rc .ep-list { overflow-y: auto; }
+  .rc .ep-row { display: flex; gap: 8px; align-items: baseline; width: 100%; text-align: left; padding: 6px 10px; border: 0; border-top: 1px solid var(--divider-color, #2c313a); background: transparent; cursor: pointer; font-size: 13px; }
+  .rc .ep-row:hover { background: var(--secondary-background-color, #262b33); }
+  .rc .ep-row.act { background: var(--secondary-background-color, #262b33); box-shadow: inset 2px 0 0 var(--primary-color, #1f6feb); }
+  .rc .ep-row mark { background: rgba(224, 179, 65, .38); color: inherit; border-radius: 2px; padding: 0; }
+  .rc .ep-row.current { background: var(--primary-background-color, #10161d); box-shadow: inset 3px 0 0 var(--primary-color, #1f6feb); }
+  .rc .ep-row .ep-nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rc .ep-row .ep-id { color: var(--secondary-text-color, #7d8b99); font-size: 11px; font-family: ui-monospace, monospace; }
+  .rc .ep-row .ep-state { color: var(--secondary-text-color, #9fb0c0); font-size: 12px; white-space: nowrap; }
+  .rc .ep-empty { padding: 10px; color: var(--secondary-text-color, #7d8b99); font-size: 12px; }
+  .rc .ent-ref { white-space: nowrap; }
+  .rc .ent-id { color: var(--secondary-text-color, #7d8b99); font-size: 11px; font-family: ui-monospace, Consolas, monospace; }
+  .rc .ent-st { border: 1px solid var(--divider-color, #4a505c); border-radius: 3px; padding: 0 5px; font-size: 11px; color: var(--secondary-text-color, #9fb0c0); }
+  .rc .ent-st.on { color: #93d69a; border-color: #2e7d32; }
+  .rc .ent-st.off { color: var(--secondary-text-color, #7d8b99); }
+  .rc .ent-ref.miss { color: #ff9d9d; }
   .rc label.ck { display: flex; gap: 4px; align-items: center; font-size: 13px; }
   .rc .doc { padding: 8px 12px; font-size: 13px; }
   .rc .doc li { margin: 4px 0; }
@@ -200,6 +232,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._ioGroup = "";
     this._ioCustomIds = [];
     this._ioThresholdMode = "referenced"; // "all" | "referenced" | "none"
+    this._picker = null; // {kind, gi, ri, j, t, query, domain}
     this._refocus = null; // "q" | "sq"
     this._validation = [];
     this._showValidation = false;
@@ -511,7 +544,9 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
 
   // ------------------------------------------------------------------ render
   _render() {
+    this._closePicker();
     if (!this._el) return;
+    this._entOpts = this._entDetailOpts();
     if (this._loading) {
       this._el.innerHTML = `<div class="rc"><h2>溫室規則引擎</h2><div class="muted">載入中…</div></div>`;
       return;
@@ -539,6 +574,8 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     }
     parts.push(
       `<span class="chip ${this._actuation ? "on" : "ok"}">D5：${this._actuation ? "驅動中" : "純判斷"}</span>`,
+      `<label class="ck" title="在 entity 名稱旁顯示 entity_id 附註（個人偏好，存於本瀏覽器）"><input type="checkbox" data-act="ent-detail-id"${this._entOpts && this._entOpts.id ? " checked" : ""}>ID 附註</label>`,
+      `<label class="ck" title="在 entity 名稱旁顯示即時狀態徽章（個人偏好，存於本瀏覽器）"><input type="checkbox" data-act="ent-detail-state"${this._entOpts && this._entOpts.state ? " checked" : ""}>狀態徽章</label>`,
       `<span style="flex:1"></span>`,
       `<button data-act="toggle-d5" class="${this._actuation ? "warn" : "sec"}">${this._actuation ? "關閉驅動" : "開啟驅動"}</button>`,
       `<button data-act="io-toggle" class="btn sec">匯出／匯入</button>`,
@@ -626,23 +663,75 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}`;
   }
 
-  _tgtText(t) {
+  // ------------------------------------------------- entity display resolver
+  // Personal display options: localStorage (this browser) wins over the card
+  // config site defaults; both default off = compact mode (friendly name
+  // only, entity_id in the tooltip). Computed once per _render.
+  _entDetailOpts() {
+    const cfg = this._config || {};
+    let stored = null;
+    try {
+      const raw = localStorage.getItem(ENT_DETAIL_KEY);
+      if (raw) stored = JSON.parse(raw);
+    } catch { /* storage blocked (private mode etc.) */ }
+    const pick = (k, cfgKey) =>
+      stored && typeof stored === "object" && typeof stored[k] === "boolean"
+        ? stored[k]
+        : cfg[cfgKey] === true;
+    return { id: pick("id", "entity_detail_id"), state: pick("state", "entity_detail_state") };
+  }
+
+  _setEntDetail(key, val) {
+    const cur = this._entDetailOpts();
+    const next = { id: cur.id, state: cur.state, [key]: !!val };
+    try { localStorage.setItem(ENT_DETAIL_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+    this._render();
+  }
+
+  /** Render one entity reference per the current display options: friendly
+   *  name primary (entity_id in the tooltip), optional id annotation and
+   *  live state badge as two independent toggles. A missing entity always
+   *  renders as its id with a ⚠ marker — never blank. */
+  _entLabel(entityId) {
+    if (!entityId) return `<span class="audit">—</span>`;
+    const p = entDetailParts(this._hass ? this._hass.states : {}, entityId, this._entOpts || {});
+    if (p.missing) {
+      return `<span class="ent-ref miss" title="${esc(p.id)}（entity 不存在）">⚠ ${esc(p.id)}</span>`;
+    }
+    let h = `<span class="ent-ref" title="${esc(p.id)}"><span class="ent-nm">${esc(p.name)}</span>`;
+    if (p.showId) h += ` <span class="ent-id">${esc(p.id)}</span>`;
+    if (p.showState) {
+      const tone = entStateTone(p.state);
+      h += ` <span class="ent-st${tone ? " " + tone : ""}">${esc(p.state)}${p.unit ? " " + esc(p.unit) : ""}</span>`;
+    }
+    return `${h}</span>`;
+  }
+
+  /** Plain-text variant of _entLabel for engine-formatted strings (dry-run
+   *  lines): friendly name, or the id when missing — never blank. */
+  _entLabelPlain(entityId) {
+    if (!entityId) return "";
+    const p = entDetailParts(this._hass ? this._hass.states : {}, entityId, this._entOpts || {});
+    return p.missing ? `⚠ ${p.id}` : p.name;
+  }
+
+  _tgtHtml(t) {
     if (!t) return "?";
-    if (t.source === "threshold") return `門檻值 ${t.threshold_id || "?"}`;
-    if (t.source === "entity") return String(t.entity || "?");
-    return String(t.value === "" || t.value == null ? "?" : t.value);
+    if (t.source === "entity") return this._entLabel(t.entity);
+    if (t.source === "threshold") return `門檻值 ${esc(t.threshold_id || "?")}`;
+    return esc(String(t.value === "" || t.value == null ? "?" : t.value));
   }
 
   _condTokens(r) {
     const node = (r.conditions) || { children: [] };
     const parts = (node.children || []).map((c) => {
       if (c.kind === "band") {
-        return `<span class="cond"><span>${esc(c.sensor)}</span> <span class="and">${esc(BAND_ZONE_LABELS[c.zone] || c.zone || "")}</span> <span class="thr">${esc(this._tgtText(c.low))}～${esc(this._tgtText(c.high))}</span></span>`;
+        return `<span class="cond">${this._entLabel(c.sensor)} <span class="and">${esc(BAND_ZONE_LABELS[c.zone] || c.zone || "")}</span> <span class="thr">${this._tgtHtml(c.low)}～${this._tgtHtml(c.high)}</span></span>`;
       }
       if (c.kind === "state") {
-        return `<span class="cond"><span>${esc(c.sensor)}</span> <span class="op">${c.op === "ne" ? "≠" : "="}</span> <span class="thr">${esc(c.value)}</span></span>`;
+        return `<span class="cond">${this._entLabel(c.sensor)} <span class="op">${c.op === "ne" ? "≠" : "="}</span> <span class="thr">${esc(c.value)}</span></span>`;
       }
-      return `<span class="cond"><span>${esc(c.sensor)}</span> <span class="op">${esc(c.op)}</span> <span class="thr">${esc(this._tgtText(c.target))}</span></span>`;
+      return `<span class="cond">${this._entLabel(c.sensor)} <span class="op">${esc(c.op)}</span> <span class="thr">${this._tgtHtml(c.target)}</span></span>`;
     });
     return parts.join(` <span class="and">${node.logic === "any" ? "OR" : "AND"}</span> `);
   }
@@ -660,11 +749,12 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     return acts
       .map((a) => {
         const lbl = BADGE_SHORT[a.kind] || a.kind;
-        const detail = a.target || a.service || a.event_type || "";
         const recOnly =
           ACTUATION_KINDS.includes(a.kind) && !this._actuation
             ? `<span class="audit">僅記錄</span>`
-            : `<span class="audit">${esc(detail)}</span>`;
+            : ACTUATION_KINDS.includes(a.kind) && a.target
+              ? this._entLabel(a.target)
+              : `<span class="audit">${esc(a.target || a.service || a.event_type || "")}</span>`;
         return `<span class="badge ${this._badgeClass(a.kind)}">${esc(lbl)}</span>${recOnly}`;
       })
       .join(" ");
@@ -674,7 +764,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
   _renderOverview() {
     let html = `<div class="fbar">
       <span class="muted">查詢：這個 entity 影響哪些群組</span>
-      <input data-act="sq" value="${esc(this._sensorQuery)}" list="ec-entities" placeholder="sensor.…／any entity">
+      <span class="ep-wrap"><input data-act="sq" value="${esc(this._sensorQuery)}" placeholder="sensor.…／any entity"><button type="button" class="ep-btn" data-act="ep-open" data-kind="query" data-gi="-1" data-i="-1" data-j="-1" title="選擇 entity（可依名稱搜尋）">▾</button></span>
       <span class="count">${this._staged.groups.length} 個群組</span>
     </div>`;
     if (this._sensorQuery.trim()) {
@@ -751,7 +841,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       const btn = d.armed
         ? `<button data-act="demand-disarm" data-target="${esc(d.target)}" class="btn danger">解除武裝</button>`
         : `<button data-act="demand-arm" data-target="${esc(d.target)}" class="btn">武裝</button>`;
-      html += `<tr><td class="audit">${esc(d.target)}</td><td>${members}</td><td>${agg}</td><td>${arm}</td><td>${gate}</td><td>${btn}</td></tr>`;
+      html += `<tr><td>${this._entLabel(d.target)}</td><td>${members}</td><td>${agg}</td><td>${arm}</td><td>${gate}</td><td>${btn}</td></tr>`;
     });
     html += `</tbody></table></div>`;
     return html;
@@ -779,7 +869,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     if (this._testHits && this._testHits.length) {
       html += `<div class="sec"><h3>Dry-run 命中明細<span style="flex:1"></span><span class="muted">永不驅動——僅預覽</span></h3>`;
       this._testHits.forEach((h) => {
-        html += `<div class="row">${esc(fmtHit(h))}</div>`;
+        html += `<div class="row">${esc(fmtHit(h, (id) => this._entLabelPlain(id)))}</div>`;
       });
       html += `</div>`;
     }
@@ -887,7 +977,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       html += `<div class="row${condErrs ? " invalid" : ""}">
         <select data-act="c-kind" data-gi="${gi}" data-i="${ri}" data-j="${j}">${CONDITION_KINDS.map((k) => `<option value="${k}"${c.kind === k ? " selected" : ""}>${esc(CONDITION_LABELS[k] || k)}</option>`).join("")}</select>
         <span class="muted">感測器</span>
-        <input class="txt" data-act="c-sensor" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(c.sensor)}" list="ec-entities" placeholder="entity_id">`;
+        <span class="ep-wrap"><input class="txt" data-act="c-sensor" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(c.sensor)}" placeholder="entity_id"><button type="button" class="ep-btn" data-act="ep-open" data-kind="sensor" data-gi="${gi}" data-i="${ri}" data-j="${j}" title="選擇感測器（可依名稱搜尋）">▾</button></span>`;
       if (c.kind === "band") {
         html += `<select data-act="c-zone" data-gi="${gi}" data-i="${ri}" data-j="${j}">${BAND_ZONES.map((z) => `<option value="${z}"${c.zone === z ? " selected" : ""}>${esc(BAND_ZONE_LABELS[z] || z)}</option>`).join("")}</select>`;
         html += this._targetEditor("low", c.low, gi, ri, j, thOpts);
@@ -910,7 +1000,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         <span class="muted">#${j + 1}</span>
         <select data-act="a-kind" data-gi="${gi}" data-i="${ri}" data-j="${j}">${ACTION_KINDS.map((k) => `<option value="${k}"${a.kind === k ? " selected" : ""}>${esc(ACTION_LABELS[k] || k)}</option>`).join("")}</select>`;
       if (ACTUATION_KINDS.includes(a.kind)) {
-        html += `<input class="txt" data-act="a-target" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(a.target)}" list="ec-act" placeholder="目標 entity">`;
+        html += `<span class="ep-wrap"><input class="txt" data-act="a-target" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(a.target)}" placeholder="目標 entity"><button type="button" class="ep-btn" data-act="ep-open" data-kind="act" data-gi="${gi}" data-i="${ri}" data-j="${j}" title="選擇目標（可依名稱搜尋）">▾</button></span>`;
         if (a.kind === "cover_set_position") {
           html += `<span class="muted">位置</span><input class="num" type="number" min="0" max="100" data-act="a-pos" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc((a.data || {}).position ?? "")}">`;
         }
@@ -949,7 +1039,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         .map((o) => `<option value="${esc(o.value)}"${o.value === tgt.threshold_id ? " selected" : ""}>${esc(o.label)}</option>`)
         .join("")}</select>`;
     } else if (tgt.source === "entity") {
-      html += `<input class="txt" data-act="c-ent" data-t="${key}" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(tgt.entity)}" list="ec-entities" placeholder="entity_id">`;
+      html += `<span class="ep-wrap"><input class="txt" data-act="c-ent" data-t="${key}" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(tgt.entity)}" placeholder="entity_id"><button type="button" class="ep-btn" data-act="ep-open" data-kind="ent" data-t="${key}" data-gi="${gi}" data-i="${ri}" data-j="${j}" title="選擇 entity（可依名稱搜尋）">▾</button></span>`;
     } else {
       html += `<input class="txt" data-act="c-val" data-t="${key}" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(tgt.value)}" placeholder="值（數字或字串）">`;
     }
@@ -976,7 +1066,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         <td><input class="num" type="number" step="any" data-act="th-max" data-i="${i}" value="${esc(t.max)}"></td>
         <td><input class="num" type="number" step="any" data-act="th-step" data-i="${i}" value="${esc(t.step)}"></td>
         <td><label class="sw"><input type="checkbox" data-act="th-export" data-i="${i}"${t.exported ? " checked" : ""}><span class="tr"></span></label></td>
-        <td class="audit">${esc(t.entity_id || (t.exported ? "（儲存後產生）" : "—"))}</td>
+        <td>${t.entity_id ? this._entLabel(t.entity_id) : `<span class="audit">${t.exported ? "（儲存後產生）" : "—"}</span>`}</td>
         <td><button data-act="th-del" data-i="${i}" class="btn danger">刪除</button></td>
       </tr>`;
     });
@@ -997,7 +1087,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           <td class="audit">${esc(t.unit || "")}</td>
           <td><input class="num" type="number" step="any" data-act="ad-value" data-i="${i}" value="${esc(t.value)}" ${t.entity_id ? "" : "disabled"}></td>
           <td class="audit">${esc(range)}</td>
-          <td class="audit">${esc(t.entity_id || "—")}</td>
+          <td>${t.entity_id ? this._entLabel(t.entity_id) : `<span class="audit">—</span>`}</td>
         </tr>`;
       });
       html += `</tbody></table></div>`;
@@ -1083,7 +1173,9 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       <li><strong>門檻值</strong>：三種來源（內部門檻值／外部 entity／固定值）；匯出＝per-門檻 opt-in，產生 number entity；收編（rollup-causal）門檻唯讀、值走其自身 entity。</li>
       <li><strong>動作資料佔位符</strong>：${PLACEHOLDER_KEYS.map((k) => `{${k}}`).join(" ")}——service_call／fire_event 的 data 模板，派工時自命中快照取值。</li>
       <li><strong>稽核</strong>：每次命中（含 cooldown 抑制與截止）進環形緩衝＋事件；記錄顯示派工結果（已執行／失敗／跳過）與回授狀態。</li>
-      <li><strong>規則引用感測器</strong>：${refs.length ? esc(refs.join("、")) : "（尚無）"}</li>
+      <li><strong>規則引用感測器</strong>：${refs.length ? refs.map((r) => this._entLabel(r)).join("、") : "（尚無）"}</li>
+      <li><strong>Entity 顯示</strong>：規則中的 entity 以 friendly name 顯示（entity_id 收在 tooltip）；頁首「ID 附註」「狀態徽章」為兩個獨立開關，可疊加顯示，個人偏好存於瀏覽器（localStorage），全站預設由卡片設定 entity_detail_id／entity_detail_state 決定；entity 不存在時一律顯示 ID＋⚠，永不空白。</li>
+      <li><strong>Entity 選擇器</strong>：感測器、動作目標、比較目標與總覽查詢欄旁的 ▾ 開啟選取窗——可用中文名稱或 entity_id 搜尋（比對結果高亮）、領域過濾、顯示即時狀態；↑↓ 移動、Enter 選定、Esc 關閉；輸入框仍可手填 entity_id。</li>
       <li><strong>儲存</strong>＝thresholds_save＋group_delete＋group_save 整份原子寫；存檔不觸發動作（避免 surprise-fire）；Dry-run 永不驅動。</li>
     </ul></div></div>`;
     return html;
@@ -1314,6 +1406,24 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           });
           break;
         }
+        case "ep-open":
+          node.addEventListener("click", () => {
+            const key = `${node.getAttribute("data-kind")}:${node.getAttribute("data-gi")}:${node.getAttribute("data-i")}:${node.getAttribute("data-j")}:${node.getAttribute("data-t") || ""}`;
+            if (this._picker && `${this._picker.kind}:${this._picker.gi}:${this._picker.ri}:${this._picker.j}:${this._picker.t || ""}` === key) {
+              this._closePicker();
+              return;
+            }
+            this._picker = {
+              kind: node.getAttribute("data-kind"),
+              gi: Number(node.getAttribute("data-gi")),
+              ri: Number(node.getAttribute("data-i")),
+              j: Number(node.getAttribute("data-j")),
+              t: node.getAttribute("data-t") || "",
+              query: "", domain: "all", act: "",
+            };
+            this._renderPicker();
+          });
+          break;
         case "pick-entry":
           node.addEventListener("change", () => {
             this._config = {...this._config, entry_id: node.value};
@@ -1323,6 +1433,12 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           break;
         case "toggle-d5":
           node.addEventListener("click", () => this._toggleActuation());
+          break;
+        case "ent-detail-id":
+          node.addEventListener("change", () => this._setEntDetail("id", node.checked));
+          break;
+        case "ent-detail-state":
+          node.addEventListener("change", () => this._setEntDetail("state", node.checked));
           break;
         case "reload":
           node.addEventListener("click", () => this._loadEntries());
@@ -1777,23 +1893,138 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           break;
       }
     });
-    // datalists: all entities (sensors/targets) + actuation targets
-    if (this._hass && !root.querySelector("datalist#ec-entities")) {
-      const states = Object.values(this._hass.states || {});
-      const all = states.map((s) => s.entity_id).sort();
-      const act = states
-        .map((s) => s.entity_id)
-        .filter((id) => /^(cover|switch|input_boolean|fan|light)\./.test(id))
-        .sort();
-      const dl = document.createElement("datalist");
-      dl.id = "ec-entities";
-      dl.innerHTML = all.map((id) => `<option value="${esc(id)}">`).join("");
-      root.appendChild(dl);
-      const dl2 = document.createElement("datalist");
-      dl2.id = "ec-act";
-      dl2.innerHTML = act.map((id) => `<option value="${esc(id)}">`).join("");
-      root.appendChild(dl2);
+  }
+
+  _closePicker() {
+    this._picker = null;
+    this.shadowRoot.querySelectorAll(".ep-backdrop, .ep-pop").forEach((n) => n.remove());
+  }
+
+  _pickerCurrentValue() {
+    const p = this._picker;
+    if (!p) return "";
+    if (p.kind === "query") return ""; // free-text query — no single current value
+    const g = this._staged.groups[p.gi];
+    if (!g) return "";
+    const r = g.rules[p.ri];
+    if (!r) return "";
+    if (p.kind === "sensor") return r.conditions.children[p.j]?.sensor || "";
+    if (p.kind === "ent") {
+      const slot = p.t === "low" ? "low" : p.t === "high" ? "high" : "target";
+      return r.conditions.children[p.j]?.[slot]?.entity || "";
     }
+    return r.actions[p.j]?.target || "";
+  }
+
+  _renderPicker() {
+    this.shadowRoot.querySelectorAll(".ep-backdrop, .ep-pop").forEach((n) => n.remove());
+    const p = this._picker;
+    if (!p) return;
+    const anchor = this._el.querySelector(
+      `[data-act="ep-open"][data-kind="${p.kind}"][data-gi="${p.gi}"][data-i="${p.ri}"][data-j="${p.j}"]${p.t ? `[data-t="${p.t}"]` : ""}`);
+    if (!anchor) return;
+    const rect = anchor.getBoundingClientRect();
+    const domains = p.kind === "act" ? ACT_PICKER_DOMAINS : p.kind === "query" ? [] : SENSOR_PICKER_DOMAINS;
+    const all = entityCandidates(this._hass?.states || {}, domains, "");
+    const present = [...new Set(all.map((c) => c.domain))].sort();
+    const backdrop = document.createElement("div");
+    backdrop.className = "ep-backdrop";
+    backdrop.addEventListener("click", () => this._closePicker());
+    const pop = document.createElement("div");
+    pop.className = "ep-pop";
+    const top = rect.bottom + 340 > window.innerHeight ? Math.max(8, rect.top - 344) : rect.bottom + 4;
+    pop.style.top = top + "px";
+    pop.style.left = Math.min(rect.left, window.innerWidth - 392) + "px";
+    const chips = ["all", ...present].map((d) =>
+      `<button type="button" class="ep-chip${p.domain === d ? " on" : ""}" data-ep-domain="${d}">${d === "all" ? "全部" : d}</button>`).join("");
+    pop.innerHTML = `<input class="ep-search" data-ep="search" placeholder="搜尋名稱或 entity_id…" value="${esc(p.query)}">
+      <div class="ep-chips">${chips}</div><div class="ep-list"></div>`;
+    this.shadowRoot.appendChild(backdrop);
+    this.shadowRoot.appendChild(pop);
+    const search = pop.querySelector('[data-ep="search"]');
+    search.addEventListener("input", () => { p.query = search.value; p.act = ""; this._renderPickerList(pop); });
+    search.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") { this._closePicker(); return; }
+      const rows = [...pop.querySelectorAll("[data-ep-pick]")];
+      if (!rows.length) return;
+      if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+        ev.preventDefault();
+        let i = rows.findIndex((r) => r.getAttribute("data-ep-pick") === p.act);
+        i = ev.key === "ArrowDown"
+          ? (i + 1) % rows.length
+          : (i <= 0 ? rows.length - 1 : i - 1);
+        p.act = rows[i].getAttribute("data-ep-pick");
+        rows.forEach((r) => r.classList.toggle("act", r.getAttribute("data-ep-pick") === p.act));
+        rows[i].scrollIntoView({ block: "nearest" });
+      } else if (ev.key === "Enter") {
+        ev.preventDefault();
+        const pickId = rows.some((r) => r.getAttribute("data-ep-pick") === p.act)
+          ? p.act
+          : rows[0].getAttribute("data-ep-pick");
+        this._pickerPick(pickId);
+      }
+    });
+    pop.querySelectorAll("[data-ep-domain]").forEach((btn) =>
+      btn.addEventListener("click", () => { p.domain = btn.getAttribute("data-ep-domain"); this._renderPicker(); }));
+    this._renderPickerList(pop);
+    search.focus();
+    search.setSelectionRange(search.value.length, search.value.length);
+  }
+
+  _renderPickerList(pop) {
+    const p = this._picker;
+    const listEl = pop.querySelector(".ep-list");
+    if (!p || !listEl) return;
+    const domains = p.kind === "act" ? ACT_PICKER_DOMAINS : p.kind === "query" ? [] : SENSOR_PICKER_DOMAINS;
+    let cands = entityCandidates(this._hass?.states || {}, domains, p.query);
+    if (p.domain && p.domain !== "all") cands = cands.filter((c) => c.domain === p.domain);
+    const current = this._pickerCurrentValue();
+    const shown = cands.slice(0, 200);
+    const q = String(p.query || "").trim();
+    const mark = (text) => {
+      const t = String(text == null ? "" : text);
+      if (!q) return esc(t);
+      const i = t.toLowerCase().indexOf(q.toLowerCase());
+      if (i < 0) return esc(t);
+      return `${esc(t.slice(0, i))}<mark>${esc(t.slice(i, i + q.length))}</mark>${esc(t.slice(i + q.length))}`;
+    };
+    listEl.innerHTML = shown.length
+      ? shown.map((c) =>
+          `<button type="button" class="ep-row${c.id === current ? " current" : ""}${c.id === p.act ? " act" : ""}" data-ep-pick="${esc(c.id)}">
+            <span class="ep-nm">${mark(c.name)}</span><span class="ep-id">${mark(c.id)}</span>
+            <span class="ep-state">${esc(c.state == null ? "" : c.state)}${c.unit ? " " + esc(c.unit) : ""}</span></button>`).join("")
+        + (cands.length > shown.length ? `<div class="ep-empty">還有 ${cands.length - shown.length} 個——請縮小搜尋範圍。</div>` : "")
+      : `<div class="ep-empty">沒有符合的 entity——可直接在輸入框手填 entity_id。</div>`;
+    listEl.querySelectorAll("[data-ep-pick]").forEach((row) =>
+      row.addEventListener("click", () => this._pickerPick(row.getAttribute("data-ep-pick"))));
+  }
+
+  _pickerPick(id) {
+    const p = this._picker;
+    if (!p) return;
+    if (p.kind === "query") {
+      // Overview query field: writing the id re-runs the impact filter.
+      this._sensorQuery = id;
+      this._render();
+      return;
+    }
+    const g = this._staged.groups[p.gi];
+    const r = g?.rules[p.ri];
+    if (r) {
+      if (p.kind === "sensor") r.conditions.children[p.j].sensor = id;
+      else if (p.kind === "ent") {
+        const slot = p.t === "low" ? "low" : p.t === "high" ? "high" : "target";
+        r.conditions.children[p.j][slot].entity = id;
+      } else r.actions[p.j].target = id;
+    }
+    const act = p.kind === "sensor" ? "c-sensor" : p.kind === "ent" ? "c-ent" : "a-target";
+    const input = this._el.querySelector(
+      `[data-act="${act}"][data-gi="${p.gi}"][data-i="${p.ri}"][data-j="${p.j}"]${p.t && p.kind === "ent" ? `[data-t="${p.t}"]` : ""}`);
+    if (input) input.value = id;
+    this._dirty = true;
+    const sv = this._el.querySelector('[data-act="save"]');
+    if (sv) sv.textContent = "儲存 ●";
+    this._closePicker();
   }
 
   _dispatchConfig() {
