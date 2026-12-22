@@ -26,6 +26,10 @@ npm test           # node --test（model 層單元測試）
 npm run build      # → uninus-greenhouse-rule-engine-card.js
 ```
 
+版本 0.7.0 — 自動儲存（2026-12-22）：工具列新增「自動儲存」開關（個人偏好存本瀏覽器，
+卡片配置 auto_save 可設站點預設）。啟用後任何編輯重新計時 3 秒→靜置自動儲存
+（驗證通過才存；錯誤時暫緩並顯示原因、不跳頁）。手動儲存/重載/切換
+entry 會取消pending計時器。測試 47 全綠。
 版本 0.6.1 — 儲存異常橫幅（2026-12-22）：對應後端 v0.4.3 升級安全鏈——載入後
 抓取 storage_health；degraded 或存在異常列時，卡片頂部顯示紅色橫幅（跳過列
 明細＋隔離副本路徑＋修復指引），不放破壞性捷徑按鈕（解凍需 WS storage_reset＋

@@ -74,6 +74,11 @@ const D = DOM + "/";
 // Site-wide defaults come from card config; whatever the user toggles here
 // wins for this browser until cleared.
 const ENT_DETAIL_KEY = "uninus-ec-entdetail";
+// Auto-save (v0.7.0): personal preference — localStorage wins over the card
+// config site default (auto_save). Any staged edit re-arms a fixed-delay
+// auto-save; a validation failure holds it and says why (no tab jumping).
+const AUTO_SAVE_KEY = "uninus-ec-autosave";
+const AUTO_SAVE_DELAY_MS = 3000;
 // Recently-picked entities for the picker's 最近使用 section (newest first).
 function ecRecentsKey() {
   return ENT_DETAIL_KEY.split("-")[0] + "-ec-" + "recents";
@@ -313,6 +318,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._scrollTo = null;
     this._notice = "";
     this._storageHealth = null; // v0.4.3 storage_health view (null = old backend)
+    this._autoSaveTimer = null; // v0.7.0 pending auto-save debounce
     this._loading = true;
     this._sensorQuery = "";
     this._tplKey = TEMPLATES[0].key;
@@ -369,6 +375,10 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
   }
 
   async _loadState() {
+    if (this._autoSaveTimer) {
+      clearTimeout(this._autoSaveTimer);
+      this._autoSaveTimer = null;
+    }
     const entryId = this._entryId;
     if (!entryId || !this._hass) {
       this._loading = false;
@@ -441,7 +451,40 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       this._validation = validateStagedDetailed(this._staged);
       if (!this._validation.length) this._showValidation = false;
     }
+    this._scheduleAutoSave();
     this._render();
+  }
+
+  // ------------------------------------------------- auto-save (v0.7.0)
+  _scheduleAutoSave() {
+    if (this._autoSaveTimer) {
+      clearTimeout(this._autoSaveTimer);
+      this._autoSaveTimer = null;
+    }
+    if (
+      !this._autoSaveEnabled() || !this._dirty ||
+      !this._entryId || !this._hass
+    ) {
+      return;
+    }
+    this._autoSaveTimer = setTimeout(() => {
+      this._autoSaveTimer = null;
+      this._autoSaveTick();
+    }, AUTO_SAVE_DELAY_MS);
+  }
+
+  async _autoSaveTick() {
+    if (!this._dirty || !this._autoSaveEnabled()) return;
+    const detailed = validateStagedDetailed(this._staged);
+    if (detailed.length) {
+      // Hold: surface why, but never jump tabs/scroll while editing.
+      this._validation = detailed;
+      this._showValidation = true;
+      this._notice = `自動儲存暫緩：${detailed.length} 個錯誤待修正`;
+      this._render();
+      return;
+    }
+    await this._save(true);
   }
 
   // Errors for one staged location, or null when validation is hidden.
@@ -456,7 +499,11 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
   }
 
   // ---------------------------------------------------------------- actions
-  async _save() {
+  async _save(auto = false) {
+    if (this._autoSaveTimer) {
+      clearTimeout(this._autoSaveTimer);
+      this._autoSaveTimer = null;
+    }
     const entryId = this._entryId;
     if (!entryId || !this._hass) return;
     const detailed = validateStagedDetailed(this._staged);
@@ -532,7 +579,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       return;
     }
     await this._loadState();
-    this._notice = "已儲存。";
+    this._notice = auto ? "自動儲存。" : "已儲存。";
     this._render();
   }
 
@@ -696,6 +743,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       `<span class="chip ${this._actuation ? "on" : "ok"}">D5：${this._actuation ? "驅動中" : "純判斷"}</span>`,
       `<label class="ck" title="在 entity 名稱旁顯示 entity_id 附註（個人偏好，存於本瀏覽器）"><input type="checkbox" data-act="ent-detail-id"${this._entOpts && this._entOpts.id ? " checked" : ""}>ID 附註</label>`,
       `<label class="ck" title="在 entity 名稱旁顯示即時狀態徽章（個人偏好，存於本瀏覽器）"><input type="checkbox" data-act="ent-detail-state"${this._entOpts && this._entOpts.state ? " checked" : ""}>狀態徽章</label>`,
+      `<label class="ck" title="自動儲存：編輯後靜置 3 秒自動儲存；驗證錯誤時暫緩並显示→顯示原因（個人偏好，存於本瀏覽器）"><input type="checkbox" data-act="autosave-toggle"${this._autoSaveEnabled() ? " checked" : ""}>自動儲存</label>`,
       `<span style="flex:1"></span>`,
       `<button data-act="toggle-d5" class="${this._actuation ? "warn" : "sec"}">${this._actuation ? "關閉驅動" : "開啟驅動"}</button>`,
       `<button data-act="io-toggle" class="btn sec">匯出／匯入</button>`,
@@ -704,7 +752,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       `</div>`
     );
     if (this._notice) {
-      const okNotice = /^(已儲存|已匯出|已匯入|收編門檻已更新|共用需求 .* 已(武裝|解除武裝))/;
+      const okNotice = /^(已儲存|自動儲存|已匯出|已匯入|收編門檻已更新|共用需求 .* 已(武裝|解除武裝))/;
       parts.push(`<div class="${okNotice.test(this._notice) ? "ok" : "err"}">${esc(this._notice)}</div>`);
     }
     parts.push(this._renderValidationSummary());
@@ -812,6 +860,16 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
   // Personal display options: localStorage (this browser) wins over the card
   // config site defaults; both default off = compact mode (friendly name
   // only, entity_id in the tooltip). Computed once per _render.
+  _autoSaveEnabled() {
+    let stored = null;
+    try {
+      const raw = localStorage.getItem(AUTO_SAVE_KEY);
+      if (raw !== null) stored = JSON.parse(raw) === true;
+    } catch { /* storage blocked (private mode etc.) */ }
+    if (stored !== null) return stored;
+    return !!(this._config && this._config.auto_save === true);
+  }
+
   _entDetailOpts() {
     const cfg = this._config || {};
     let stored = null;
@@ -1828,6 +1886,19 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           break;
         case "ent-detail-state":
           node.addEventListener("change", () => this._setEntDetail("state", node.checked));
+          break;
+        case "autosave-toggle":
+          node.addEventListener("change", () => {
+            try {
+              localStorage.setItem(AUTO_SAVE_KEY, JSON.stringify(node.checked));
+            } catch { /* storage blocked */ }
+            if (node.checked) this._scheduleAutoSave();
+            else if (this._autoSaveTimer) {
+              clearTimeout(this._autoSaveTimer);
+              this._autoSaveTimer = null;
+            }
+            this._render();
+          });
           break;
         case "reload":
           node.addEventListener("click", () => this._loadEntries());

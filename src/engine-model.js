@@ -124,6 +124,9 @@ export function normalizeCardConfig(config) {
     // (friendly name only, entity_id in the tooltip).
     entity_detail_id: cfg.entity_detail_id === true,
     entity_detail_state: cfg.entity_detail_state === true,
+    // Auto-save site default (v0.7.0); personal toggles live in
+    // localStorage and win when present.
+    auto_save: cfg.auto_save === true,
   };
 }
 
