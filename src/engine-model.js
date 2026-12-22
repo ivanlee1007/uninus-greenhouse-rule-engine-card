@@ -289,6 +289,14 @@ export function nodeToSave(node) {
 
 export function condToSave(cond) {
   const c = cond && typeof cond === "object" ? cond : {};
+  // v0.11.0: nested condition group — serialize recursively (mirror of
+  // condFromWs); _seq and other UI-only fields never ride out.
+  if (Array.isArray(c.children)) {
+    return {
+      logic: c.logic === "any" ? "any" : "all",
+      children: c.children.map(condToSave),
+    };
+  }
   if (c.kind === "band") {
     return {
       kind: "band",
@@ -427,6 +435,19 @@ export function nodeFromWs(raw) {
 
 export function condFromWs(raw) {
   const c = raw && typeof raw === "object" ? raw : {};
+  // v0.11.0: nested condition group — the engine's ConditionGroup
+  // (validate_node/evaluate_node recurse; children are Conditions or
+  // further groups). Preserved structurally: the form renders it read-only,
+  // JSON mode edits it, saves round-trip it untouched. Before this the
+  // group fell through to the compare branch and was mangled into an
+  // empty-sensor compare row.
+  if (Array.isArray(c.children)) {
+    return {
+      logic: c.logic === "any" ? "any" : "all",
+      children: c.children.map(condFromWs),
+      _seq: nextSeq(),
+    };
+  }
   if (c.kind === "band") {
     return {
       kind: "band",
@@ -612,7 +633,28 @@ function validateTarget(t, tag, errors, loc) {
   }
 }
 
-function validateCond(c, tag, errors, loc) {
+function validateCond(c, tag, errors, loc, depth) {
+  const d = depth || 0;
+  // v0.11.0: nested condition group — mirrors rules.py validate_node:
+  // logic must be all/any, at least one child, recurse with the engine's
+  // depth cap (MAX_CONDITION_DEPTH = 8). Errors keep the top-level loc
+  // (rule granularity for jump-to-error); the tag carries the path.
+  if (Array.isArray((c || {}).children)) {
+    if (d >= 8) {
+      errors.push({ ...loc, field: "conditions", text: `${tag}：條件樹過深（上限 8 層）` });
+      return;
+    }
+    if (!LOGICS.includes(c.logic)) {
+      errors.push({ ...loc, field: "logic", text: `${tag}：群組邏輯僅限 全部／任一` });
+    }
+    if (!c.children.length) {
+      errors.push({ ...loc, field: "conditions", text: `${tag}：群組至少需要一個條件` });
+      return;
+    }
+    c.children.forEach((ch, ci) =>
+      validateCond(ch, `${tag} › 群組內 #${ci + 1}`, errors, loc, d + 1));
+    return;
+  }
   if (!String((c || {}).sensor || "").trim()) {
     errors.push({ ...loc, field: "sensor", text: `${tag}：感測器必填` });
     return;

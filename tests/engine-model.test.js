@@ -9,7 +9,7 @@ import {
   emptyGroup, emptyRule, emptyCondition, emptyBandCondition,
   emptyStateCondition, emptyAction, emptyThreshold, emptyTarget, moveItem,
   groupToSave, ruleToSave, actionToSave, thresholdToSave, condToSave,
-  groupFromWs, thresholdFromWs, thresholdSelectOptions, validateStaged,
+  groupFromWs, ruleFromWs, thresholdFromWs, thresholdSelectOptions, validateStaged,
   validateStagedDetailed, summarizeValidation, entityCandidates,
   entDetailParts, entStateTone,
   epDomainLabel, epDomainIcon, epStateChip, epPushRecent, epSectionize,
@@ -922,4 +922,99 @@ test("json mode: duplicate clears JSON UI state", () => {
   assert.equal(c._jsonText, "");
   assert.equal(c._jsonError, "");
   assert.equal(c.id, "");
+});
+
+// ---- v0.11.0 nested condition groups ----
+
+// The user's production pattern: all[compare(entity target), state,
+// any[state×3 wind directions]] — the engine's ConditionGroup recurses
+// (validate_node/evaluate_node); the card must preserve it, not mangle it.
+const WIND_WS = {
+  name: "強風關西側（西風、西南風、西北風）",
+  enabled: true,
+  trigger: "level",
+  duration_seconds: 120,
+  cooldown: 0,
+  conditions: {
+    logic: "all",
+    children: [
+      {kind: "compare", sensor: "sensor.uss_6490_z9s1_ws_wind_s_s_1", op: "gt",
+       target: {entity: "input_number.up_lift_wind_th"}},
+      {kind: "state", sensor: "sensor.rain_state", op: "eq", value: "沒下雨"},
+      {logic: "any", children: [
+        {kind: "state", sensor: "sensor.wind_dir", op: "eq", value: "西"},
+        {kind: "state", sensor: "sensor.wind_dir", op: "eq", value: "西南"},
+        {kind: "state", sensor: "sensor.wind_dir", op: "eq", value: "西北"},
+      ]},
+    ],
+  },
+  actions: [{kind: "cover_close", target: "cover.xi_shang_juan_yang", on_failure: "continue"}],
+};
+
+test("nested groups: WS load preserves structure (no mangling)", () => {
+  const row = ruleFromWs(WIND_WS);
+  const grp = row.conditions.children[2];
+  assert.equal(grp.logic, "any");
+  assert.equal(grp.children.length, 3);
+  assert.equal(grp.children[0].kind, "state"); // not a mangled compare row
+  assert.equal(grp.children[0].value, "西");
+  assert.equal(row.conditions.children[0].target.entity, "input_number.up_lift_wind_th");
+  // the save payload is structurally identical to the wire shape
+  const back = ruleToSave(row);
+  assert.deepEqual(back.conditions.children[2], {
+    logic: "any",
+    children: [
+      {kind: "state", sensor: "sensor.wind_dir", op: "eq", value: "西"},
+      {kind: "state", sensor: "sensor.wind_dir", op: "eq", value: "西南"},
+      {kind: "state", sensor: "sensor.wind_dir", op: "eq", value: "西北"},
+    ],
+  });
+  assert.deepEqual(back.conditions.children[0].target, {entity: "input_number.up_lift_wind_th"});
+  assert.deepEqual(back.conditions.children[1], {kind: "state", sensor: "sensor.rain_state", op: "eq", value: "沒下雨"});
+  // no UI-only fields ride out
+  assert.equal("_seq" in back.conditions.children[2], false);
+});
+
+test("nested groups: deeper nesting round-trips", () => {
+  const ws = {
+    ...WIND_WS,
+    conditions: {logic: "all", children: [
+      {logic: "any", children: [
+        {logic: "all", children: [
+          {kind: "state", sensor: "sensor.a", op: "eq", value: "1"},
+        ]},
+      ]},
+    ]},
+  };
+  const back = ruleToSave(ruleFromWs(ws));
+  assert.deepEqual(back.conditions, ws.conditions);
+});
+
+test("nested groups: validate accepts the engine's shape", () => {
+  // realistic path: WS payload → ruleFromWs (normalizes delay_after etc.)
+  // → staged; validation must accept the engine's nested shape cleanly.
+  const staged = {groups: [{...emptyGroup(), name: "G", rules: [ruleFromWs(WIND_WS)]}]};
+  const errs = validateStagedDetailed(staged);
+  assert.deepEqual(errs, []);
+});
+
+test("nested groups: validate rejects broken shapes with a path", () => {
+  const mkRule = (conds) => ({...emptyRule(), name: "R", conditions: conds,
+    actions: [{...emptyAction(), kind: "fire_event", event_type: "e"}]});
+  const errsOf = (conds) => validateStagedDetailed({
+    groups: [{...emptyGroup(), name: "G", rules: [mkRule(conds)]}]}).map((e) => e.text);
+  // empty nested group
+  let e = errsOf({logic: "all", children: [{logic: "any", children: []}]});
+  assert.ok(e.some((t) => t.includes("至少需要一個條件")), JSON.stringify(e));
+  // invalid logic inside the group
+  e = errsOf({logic: "all", children: [{logic: "xor", children: [
+    {kind: "state", sensor: "sensor.a", op: "eq", value: "v"}]}]});
+  assert.ok(e.some((t) => t.includes("群組邏輯")), JSON.stringify(e));
+  // invalid leaf inside the group — the path names the position
+  e = errsOf({logic: "all", children: [{logic: "any", children: [
+    {kind: "state", sensor: "", op: "eq", value: "v"}]}]});
+  assert.ok(e.some((t) => t.includes("群組內 #1") && t.includes("感測器必填")), JSON.stringify(e));
+  // the old broken path must never resurface: a group child is not a compare leaf
+  const grp = ruleFromWs(WIND_WS).conditions.children[2];
+  assert.equal(grp.kind, undefined);
 });

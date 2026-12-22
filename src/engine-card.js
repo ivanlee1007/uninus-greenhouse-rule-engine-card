@@ -1039,16 +1039,27 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
 
   _condTokens(r) {
     const node = (r.conditions) || { children: [] };
-    const parts = (node.children || []).map((c) => {
-      if (c.kind === "band") {
-        return `<span class="cond">${this._entLabel(c.sensor)} <span class="and">${esc(BAND_ZONE_LABELS[c.zone] || c.zone || "")}</span> <span class="thr">${this._tgtHtml(c.low)}～${this._tgtHtml(c.high)}</span></span>`;
-      }
-      if (c.kind === "state") {
-        return `<span class="cond">${this._entLabel(c.sensor)} <span class="op">${c.op === "ne" ? "≠" : "="}</span> <span class="thr">${esc(c.value)}</span></span>`;
-      }
-      return `<span class="cond">${this._entLabel(c.sensor)} <span class="op">${esc(c.op)}</span> <span class="thr">${this._tgtHtml(c.target)}</span></span>`;
-    });
-    return parts.join(` <span class="and">${node.logic === "any" ? "OR" : "AND"}</span> `);
+    return this._condJoin(node.children || [], node.logic);
+  }
+
+  // v0.11.0: recursive condition summary — nested groups render as
+  // parenthesized inner chips (read-only in the form; JSON mode edits).
+  _condJoin(children, logic) {
+    const sep = ` <span class="and">${logic === "any" ? "OR" : "AND"}</span> `;
+    return (children || []).map((c) => this._condToken(c)).join(sep);
+  }
+
+  _condToken(c) {
+    if (Array.isArray(c.children)) {
+      return `<span class="cond" title="巢狀群組（${c.logic === "any" ? "任一" : "全部"}）">（${this._condJoin(c.children, c.logic)}）</span>`;
+    }
+    if (c.kind === "band") {
+      return `<span class="cond">${this._entLabel(c.sensor)} <span class="and">${esc(BAND_ZONE_LABELS[c.zone] || c.zone || "")}</span> <span class="thr">${this._tgtHtml(c.low)}～${this._tgtHtml(c.high)}</span></span>`;
+    }
+    if (c.kind === "state") {
+      return `<span class="cond">${this._entLabel(c.sensor)} <span class="op">${c.op === "ne" ? "≠" : "="}</span> <span class="thr">${esc(c.value)}</span></span>`;
+    }
+    return `<span class="cond">${this._entLabel(c.sensor)} <span class="op">${esc(c.op)}</span> <span class="thr">${this._tgtHtml(c.target)}</span></span>`;
   }
 
   _badgeClass(kind) {
@@ -1340,6 +1351,29 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     </div>`;
     (node.children || []).forEach((c, j) => {
       const condErrs = this._errsAt((e) => e.gi === gi && e.ri === ri && e.ci === j);
+      if (Array.isArray(c.children)) {
+        // v0.11.0: nested condition group — read-only in the form (logic
+        // toggle + whole-group delete); children are edited in JSON mode.
+        // The structure round-trips untouched through every save.
+        html += `<div class="row${condErrs ? " invalid" : ""}" style="margin-left:16px;border-left:2px solid var(--divider-color);padding-left:10px">
+          <span class="muted">巢狀群組</span>
+          <select data-act="c-glogic" data-gi="${gi}" data-i="${ri}" data-j="${j}">
+            <option value="all"${c.logic !== "any" ? " selected" : ""}>${esc(LOGIC_LABELS.all)}</option>
+            <option value="any"${c.logic === "any" ? " selected" : ""}>${esc(LOGIC_LABELS.any)}</option>
+          </select>
+          <span class="audit">${(c.children || []).length} 條件</span>
+          ${this._errHint(condErrs)}
+          <span style="flex:1"></span>
+          <button data-act="c-del" data-gi="${gi}" data-i="${ri}" data-j="${j}" class="btn danger" title="刪除整個巢狀群組">刪除群組</button>
+        </div>
+        <div class="row" style="margin-left:16px;padding-left:10px;border-left:2px solid var(--divider-color)">
+          <span class="muted" style="font-size:12px">${this._condJoin(c.children, c.logic)}</span>
+        </div>
+        <div class="row" style="margin-left:16px;padding-left:10px">
+          <span class="audit" style="font-size:12px">巢狀群組的條件於 JSON 模式編輯；表單模式完整保留其結構</span>
+        </div>`;
+        return;
+      }
       html += `<div class="row${condErrs ? " invalid" : ""}">
         <select data-act="c-kind" data-gi="${gi}" data-i="${ri}" data-j="${j}">${CONDITION_KINDS.map((k) => `<option value="${k}"${c.kind === k ? " selected" : ""}>${esc(CONDITION_LABELS[k] || k)}</option>`).join("")}</select>
         <span class="muted">感測器</span>
@@ -2590,6 +2624,18 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           node.addEventListener("change", () => {
             const r = R(node);
             r.conditions.logic = node.value;
+            this._markDirty();
+          });
+          break;
+        case "c-glogic":
+          // v0.11.0: nested-group logic toggle (all↔any) — the only
+          // per-group edit the form offers; children edit in JSON mode.
+          node.addEventListener("change", () => {
+            const r = R(node);
+            if (!r) return;
+            const child = ((r.conditions || {}).children || [])[Number(node.getAttribute("data-j"))];
+            if (!child || !Array.isArray(child.children)) return;
+            child.logic = node.value === "any" ? "any" : "all";
             this._markDirty();
           });
           break;
