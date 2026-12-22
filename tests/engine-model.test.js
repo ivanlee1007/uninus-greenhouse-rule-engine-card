@@ -912,6 +912,36 @@ test("json mode: invalid text is rejected, shape-guarded", () => {
   assert.equal("bogus" in res.rule, false);
 });
 
+test("json mode: shape guard rejects envelope/group/field-less payloads", () => {
+  // v0.11.1: the user's field report — pasting the full export envelope
+  // into the per-rule JSON editor used to silently produce an empty rule.
+  const rule = emptyRule();
+  const env = ruleFromJson(rule, JSON.stringify({
+    format: "uninus_greenhouse_rule_engine.rules", version: 1,
+    groups: [], thresholds: [],
+  }));
+  assert.equal(env.ok, false);
+  assert.match(env.error, /匯出封裝/);
+  assert.match(env.error, /資料/);
+  const grp = ruleFromJson(rule, JSON.stringify({id: "g1", name: "G", rules: []}));
+  assert.equal(grp.ok, false);
+  assert.match(grp.error, /群組載荷/);
+  const none = ruleFromJson(rule, JSON.stringify({foo: 1}));
+  assert.equal(none.ok, false);
+  assert.match(none.error, /規則欄位/);
+  // a real rule (even with nested groups) still passes the guard
+  const okRule = ruleFromJson(rule, JSON.stringify({
+    name: "R",
+    conditions: {logic: "all", children: [
+      {kind: "state", sensor: "sensor.a", op: "eq", value: "v"},
+      {logic: "any", children: [{kind: "state", sensor: "sensor.b", op: "eq", value: "w"}]},
+    ]},
+    actions: [{kind: "fire_event", event_type: "e"}],
+  }));
+  assert.equal(okRule.ok, true);
+  assert.equal(okRule.rule.conditions.children[1].logic, "any");
+});
+
 test("json mode: duplicate clears JSON UI state", () => {
   const rule = emptyRule();
   rule._jsonMode = true;
