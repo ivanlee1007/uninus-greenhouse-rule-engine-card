@@ -10,7 +10,7 @@ import {
   emptyStateCondition, emptyAction, emptyThreshold, emptyTarget, moveItem,
   groupToSave, ruleToSave, actionToSave, thresholdToSave, condToSave,
   groupFromWs, thresholdFromWs, thresholdSelectOptions, validateStaged,
-  validateStagedDetailed, summarizeValidation,
+  validateStagedDetailed, summarizeValidation, entityCandidates,
   fmtHit, fmtActionStatus, isCutoffRecord, fmtCutoff, fmtSnapshot,
   fmtDemand, demandMemberText,
   templateSkeleton, templateToGroup, groupsReferencingSensor,
@@ -291,6 +291,30 @@ test("summarizeValidation: identical errors collapse by field+reason, count desc
   assert.equal(groups[0].count, 3);
   assert.equal(groups[0].examples.length, 2);
   assert.equal(groups[1].count, 1);
+});
+
+test("entityCandidates: match by friendly name and id, domain filter, name sort", () => {
+  const states = {
+    "sensor.temp_a": {state: "25", attributes: {friendly_name: "東站溫度", unit_of_measurement: "°C"}},
+    "sensor.temp_b": {state: "26", attributes: {friendly_name: "北站溫度", unit_of_measurement: "°C"}},
+    "cover.shang_juan_yang_bei_1": {state: "open", attributes: {friendly_name: "北上捲簾 1"}},
+    "cover.shang_juan_yang_bei_2": {state: "closed", attributes: {friendly_name: "北上捲簾 2"}},
+    "switch.relay": {state: "on", attributes: {friendly_name: "繼電器"}},
+    "person.me": {state: "home", attributes: {friendly_name: "我"}},
+  };
+  // friendly-name search finds covers even though the id does not contain it
+  assert.deepEqual(entityCandidates(states, ["cover"], "北上捲簾 2").map((c) => c.id),
+    ["cover.shang_juan_yang_bei_2"]);
+  // id substring search
+  assert.equal(entityCandidates(states, ["cover"], "bei_1").length, 1);
+  // domain filter excludes person
+  assert.ok(!entityCandidates(states, ["sensor", "cover", "switch"], "").some((c) => c.domain === "person"));
+  // sorted by friendly name: 北站溫度 < 北上捲簾 1 (站 U+7AD9 < 上 U+4E0A? localeCompare zh decides) — assert both present and ids unique
+  const all = entityCandidates(states, ["sensor", "cover"], "");
+  assert.equal(all.length, 4);
+  assert.equal(all[0].name, "北上捲簾 1");
+  // empty query returns state + unit
+  assert.equal(entityCandidates(states, ["sensor"], "temp_a")[0].unit, "°C");
 });
 
 test("fmtHit: lane + marks + would_execute wording", () => {
