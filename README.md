@@ -26,6 +26,9 @@ npm test           # node --test（model 層單元測試）
 npm run build      # → uninus-greenhouse-rule-engine-card.js
 ```
 
+版本 0.5.1 — 實體／群組切換死路修復（2026-12-22）：點「群組」後 UI 模式原自 a.group 推導，
+尚未選群組時 a.group 為空→切換停在「實體」、群組 picker 無可達（死路）。加 UI-only _tmode
+欄位（儲存時忽略；自後端載入時自 group 推導、舊資料相容）。Phase E 實機驗證發現並修復。
 版本 0.5.0 — 實體群組（entity groups，2026-12-22）：新增「實體群組」分頁——把數個 entity 定義成
 具名群組（別名｜成員數｜成員 pills｜引用規則｜操作），內聯編輯＋multi-picker 選成員；action 目標加
 「實體／群組」切換（互斥、群組 pill 顯示別名＋成員數徽章＋前 3 成員預覽），選群組時引擎展開逐成員

@@ -1110,7 +1110,10 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         <span class="muted">#${j + 1}</span>
         <select data-act="a-kind" data-gi="${gi}" data-i="${ri}" data-j="${j}">${ACTION_KINDS.map((k) => `<option value="${k}"${a.kind === k ? " selected" : ""}>${esc(ACTION_LABELS[k] || k)}</option>`).join("")}</select>`;
       if (ACTUATION_KINDS.includes(a.kind)) {
-        const useGroup = !!String(a.group || "").trim();
+        // _tmode is a UI-only field (never saved): the segment must be able
+        // to show 群組 mode before a group is picked (field-proven v0.5.0 —
+        // deriving the mode from a.group alone made 群組 mode unreachable).
+        const useGroup = a._tmode ? a._tmode === "group" : !!String(a.group || "").trim();
         html += `<span class="seg" title="目標類型：單一 entity 或實體群組（互斥）">`
           + `<button type="button" class="seg-b${useGroup ? "" : " on"}" data-act="a-tmode" data-mode="entity" data-gi="${gi}" data-i="${ri}" data-j="${j}">實體</button>`
           + `<button type="button" class="seg-b${useGroup ? " on" : ""}" data-act="a-tmode" data-mode="group" data-gi="${gi}" data-i="${ri}" data-j="${j}">群組</button></span>`;
@@ -1749,8 +1752,10 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
             const mode = node.getAttribute("data-mode");
             if (mode === "group") {
               a.target = ""; // mutual exclusion (★1)
+              a._tmode = "group";
             } else {
               a.group = "";
+              a._tmode = "entity";
             }
             this._markDirty();
           });
@@ -2212,9 +2217,11 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     } else if (kind === "actgroup") {
       r.actions[j].group = value;
       r.actions[j].target = ""; // mutual exclusion (★1)
+      r.actions[j]._tmode = "group";
     } else {
       r.actions[j].target = value;
       r.actions[j].group = ""; // mutual exclusion (★1)
+      r.actions[j]._tmode = "entity";
     }
   }
 
