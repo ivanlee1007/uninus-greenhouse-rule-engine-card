@@ -181,6 +181,8 @@ const STYLES = `
     .ep-manual-in { flex: 1; min-width: 120px; border: 1px solid rgba(127,127,127,.4); border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 12px; padding: 3px 8px; }
     tr.drag-over > td { box-shadow: inset 0 2px 0 0 var(--primary-color, #03a9f4); }
     h3.ghead-over { outline: 2px dashed var(--primary-color, #03a9f4); outline-offset: -2px; border-radius: 6px; }
+    tr.drop-zone > td { border: 1px dashed var(--divider-color, rgba(127,127,127,.4)); border-radius: 6px; }
+    tr.drop-zone.drag-over > td { border-color: var(--primary-color, #03a9f4); }
   .ep-list { overflow-y: auto; max-height: 330px; }
   .ep-gh { position: sticky; top: 0; background: var(--secondary-background-color, #262b33);
     color: var(--secondary-text-color, #9fb0c0); font-size: 11px; padding: 3px 12px; letter-spacing: .5px;
@@ -856,6 +858,32 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._el.querySelectorAll(".ghead-over").forEach((tr) => tr.classList.remove("ghead-over"));
   }
 
+  /** v0.14.1: shared "append to end of group gi" drop logic — used by the
+   *  group header (g-head) and the empty-group placeholder row (rule-drop). */
+  _dropAppendTo(gi) {
+    const fromGi = this._dragGroup;
+    const from = this._dragFrom;
+    if (fromGi == null || from == null) return;
+    const target = this._staged.groups[gi];
+    if (!target) return;
+    if (fromGi === gi) {
+      const g = this._staged.groups[gi];
+      const last = (g.rules || []).length - 1;
+      if (from !== last) {
+        g.rules = moveItem(g.rules, from, last);
+        this._markDirty();
+      }
+    } else {
+      const groups = moveRuleAcrossGroups(
+        this._staged.groups, fromGi, from, gi, (target.rules || []).length);
+      if (groups) {
+        this._staged.groups = groups;
+        this._notice = `已將規則移至「${target.name || "未命名"}」群組末尾。`;
+        this._markDirty();
+      }
+    }
+  }
+
   // ------------------------------------------------------------------ render
   _render() {
     this._closePicker();
@@ -1313,7 +1341,10 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       }
     });
     if (!list.length) {
-      html += `<tr><td colspan="10" class="muted" style="padding:10px">尚無符合的規則——按「＋ 規則」開始或調整篩選。</td></tr>`;
+      // v0.14.1: the placeholder row is a drop target — in v0.14.0 the only
+      // surface for an empty group was the h3 header, and users naturally
+      // aim at the group body (user report: 無法拖入).
+      html += `<tr class="drop-zone" data-act="rule-drop" data-gi="${gi}"><td colspan="10" class="muted" style="padding:10px">尚無符合的規則——按「＋ 規則」開始、調整篩選，或拖曳規則列到此附加到末尾。</td></tr>`;
     }
     html += `</tbody></table></div>`;
     return html;
@@ -2635,10 +2666,27 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           node.addEventListener("dragend", () => this._resetDrag());
           break;
         }
+        case "rule-drop": {
+          // v0.14.1: empty-group placeholder row as drop target (append).
+          const gi = Number(node.getAttribute("data-gi") || -1);
+          node.addEventListener("dragover", (ev) => {
+            if (this._dragGroup == null) return;
+            ev.preventDefault();
+            node.classList.add("drag-over");
+          });
+          node.addEventListener("dragleave", () => node.classList.remove("drag-over"));
+          node.addEventListener("drop", (ev) => {
+            ev.preventDefault();
+            node.classList.remove("drag-over");
+            this._dropAppendTo(gi);
+            this._resetDrag();
+          });
+          break;
+        }
         case "g-head": {
           // v0.14.0: the group header is a drop target that appends the
-          // dragged rule to the END of this group — the only way into an
-          // EMPTY group (no rule rows exist to drop on).
+          // dragged rule to the END of this group. (v0.14.1: empty groups
+          // also expose the placeholder row as a drop target — rule-drop.)
           const gi = Number(node.getAttribute("data-gi") || -1);
           node.addEventListener("dragover", (ev) => {
             if (this._dragGroup == null) return;
@@ -2649,27 +2697,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           node.addEventListener("drop", (ev) => {
             ev.preventDefault();
             node.classList.remove("ghead-over");
-            const fromGi = this._dragGroup;
-            const from = this._dragFrom;
-            if (fromGi == null || from == null) return;
-            const target = this._staged.groups[gi];
-            if (!target) return;
-            if (fromGi === gi) {
-              const g = this._staged.groups[gi];
-              const last = (g.rules || []).length - 1;
-              if (from !== last) {
-                g.rules = moveItem(g.rules, from, last);
-                this._markDirty();
-              }
-            } else {
-              const groups = moveRuleAcrossGroups(
-                this._staged.groups, fromGi, from, gi, (target.rules || []).length);
-              if (groups) {
-                this._staged.groups = groups;
-                this._notice = `已將規則移至「${target.name || "未命名"}」群組末尾。`;
-                this._markDirty();
-              }
-            }
+            this._dropAppendTo(gi);
             this._resetDrag();
           });
           break;
