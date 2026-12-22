@@ -325,6 +325,12 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._backupSaving = false;
     this._backupLoadErr = "";
     this._backupFiles = [];
+    // v0.9.2 restore（還原）— backup payload + summary + typed confirm.
+    this._restoreFile = null;
+    this._restoreSummary = null;
+    this._restoreConfirmText = "";
+    this._restoreBusy = false;
+    this._restoreErr = "";
     this._loading = true;
     this._sensorQuery = "";
     this._tplKey = TEMPLATES[0].key;
@@ -760,7 +766,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       `</div>`
     );
     if (this._notice) {
-      const okNotice = /^(已儲存|自動儲存|備份設定已儲存|已立即備份|已匯出|已匯入|收編門檻已更新|共用需求 .* 已(武裝|解除武裝))/;
+      const okNotice = /^(已儲存|自動儲存|備份設定已儲存|已立即備份|已還原|已匯出|已匯入|收編門檻已更新|共用需求 .* 已(武裝|解除武裝))/;
       parts.push(`<div class="${okNotice.test(this._notice) ? "ok" : "err"}">${esc(this._notice)}</div>`);
     }
     parts.push(this._renderValidationSummary());
@@ -779,6 +785,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     else if (this._tab === "records") parts.push(this._renderRecordsTab());
     else if (this._tab === "data") parts.push(this._renderDataTab());
     else parts.push(this._renderAboutTab());
+    parts.push(this._renderFooter());
     this._el.innerHTML = parts.join("");
     this._bind();
     if (this._scrollTo) {
@@ -1496,7 +1503,17 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       <li><strong>實體群組</strong>：action 可選一個實體群組取代單一目標——引擎展開後逐成員驅動（一個 action 一個 step，紀錄顯示 n/N 與逐成員回授）。全部成員回授達標才算確認；on_failure 為群組層級（失敗即停＝首個失敗後其餘成員跳過）；delay_after 整組完成後只套一次；空群組記錄 no-members、不驅動（警告徽章）；獨佔（one-target-one-group）在成員層級成立；被規則引用的群組無法刪除（group_in_use＋引用清單）。</li>
       <li><strong>儲存</strong>＝entity_group_save＋thresholds_save＋group_delete＋entity_group_delete＋group_save 整份原子寫（實體群組先存，規則引用驗證在群組存在後才跑）；存檔不觸發動作（避免 surprise-fire）；Dry-run 永不驅動。</li>
     </ul></div></div>`;
+    // v0.9.2: version info — card version (build-injected) + engine version
+    // (backend storage_health.engine_version, v0.6.2+).
+    const cv = typeof __CARD_VERSION__ !== "undefined" ? String(__CARD_VERSION__) : "?";
+    const ev = String((this._storageHealth || {}).engine_version || "未知（後端需 v0.6.2+）");
+    html += `<div class="sec"><h3>版本資訊</h3><div class="row muted">卡片 v${esc(cv)} ・ 引擎 v${esc(ev)}</div></div>`;
     return html;
+  }
+
+  _renderFooter() {
+    // v0.9.2: Uninus copyright notice — always visible at the card bottom.
+    return `<div style="margin-top:16px;padding-top:8px;border-top:1px solid var(--divider-color,rgba(135,131,120,0.35));text-align:center;font-size:11px;opacity:0.62">© 合一智聯科技 Uninus ・ 版權所有 All rights reserved</div>`;
   }
 
   _referencedSensors() {
@@ -1519,8 +1536,28 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
 
   // ------------------------------------------------------------- 匯出／匯入
   _renderDataTab() {
-    // v0.9.0: 資料 tab — export/import + backup sections in one place.
-    return this._renderIoPanel() + this._renderBackupPanel();
+    // v0.9.0: 資料 tab — export/import + backup + restore sections.
+    return this._renderIoPanel() + this._renderBackupPanel() + this._renderRestorePanel();
+  }
+
+  _renderRestorePanel() {
+    // v0.9.2: restore（還原）— pick a whole-machine backup file, review the
+    // summary, type RESTORE to confirm. Destructive: replaces ALL state.
+    let html = `<div class="sec"><h3>還原（從備份檔）</h3>`;
+    html += `<div class="row"><span class="muted">選擇整機備份檔（.json）——還原將<strong>覆蓋目前所有設定</strong>，此操作無法復原。</span></div>`;
+    html += `<div class="row"><input type="file" accept=".json,application/json" data-act="restore-file"></div>`;
+    if (this._restoreErr) {
+      html += `<div class="err">${esc(this._restoreErr)}</div>`;
+    }
+    if (this._restoreSummary) {
+      const sm = this._restoreSummary;
+      html += `<div class="row"><span class="muted">備份內容：${sm.groups} 個群組・${sm.thresholds} 個門檻值・${sm.entity_groups} 個實體群組・${sm.records} 筆紀錄（storage 版本 ${esc(String(sm.version))}）</span></div>`;
+      html += `<div class="row"><span class="muted">輸入 <b>RESTORE</b> 以確認還原：</span>` +
+        `<input type="text" data-act="restore-confirm" value="${esc(this._restoreConfirmText)}" placeholder="RESTORE" autocomplete="off" style="width:130px">` +
+        `<button data-act="restore-go" class="btn"${this._restoreConfirmText === "RESTORE" && !this._restoreBusy ? "" : " disabled"}>${this._restoreBusy ? "還原中…" : "確認還原"}</button></div>`;
+    }
+    html += `</div>`;
+    return html;
   }
 
   async _loadBackupList() {
@@ -2088,6 +2125,81 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         case "backup-dir":
           node.addEventListener("input", () => {
             if (this._backupForm) this._backupForm.dir = node.value;
+          });
+          break;
+        case "restore-file":
+          node.addEventListener("change", () => {
+            const file = node.files && node.files[0];
+            this._restoreErr = "";
+            this._restoreSummary = null;
+            this._restoreFile = null;
+            this._restoreConfirmText = "";
+            if (!file) { this._render(); return; }
+            const reader = new FileReader();
+            reader.onload = () => {
+              try {
+                const payload = JSON.parse(reader.result);
+                if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+                  throw new Error("不是有效的備份物件");
+                }
+                if (payload.version === undefined) {
+                  throw new Error("缺少 version 欄位");
+                }
+                const grp = payload.groups && typeof payload.groups === "object"
+                  ? Object.keys(payload.groups).length : 0;
+                const thr = Array.isArray(payload.thresholds) ? payload.thresholds.length : 0;
+                const eg = payload.entity_groups && typeof payload.entity_groups === "object"
+                  ? Object.keys(payload.entity_groups).length : 0;
+                const rec = Array.isArray(payload.records) ? payload.records.length : 0;
+                this._restoreFile = payload;
+                this._restoreSummary = {
+                  groups: grp, thresholds: thr, entity_groups: eg,
+                  records: rec, version: payload.version,
+                };
+              } catch (e) {
+                this._restoreErr = "備份檔解析失敗：" + String((e && e.message) || e);
+              }
+              this._render();
+            };
+            reader.onerror = () => {
+              this._restoreErr = "讀取檔案失敗";
+              this._render();
+            };
+            reader.readAsText(file);
+          });
+          break;
+        case "restore-confirm":
+          node.addEventListener("input", () => {
+            this._restoreConfirmText = node.value;
+            const btn = this._el.querySelector('[data-act="restore-go"]');
+            if (btn) {
+              btn.disabled = this._restoreConfirmText !== "RESTORE" || this._restoreBusy;
+            }
+          });
+          break;
+        case "restore-go":
+          node.addEventListener("click", async () => {
+            if (this._restoreConfirmText !== "RESTORE" || this._restoreBusy ||
+                !this._restoreFile) return;
+            this._restoreBusy = true;
+            this._render();
+            try {
+              const res = await this._hass.connection.sendMessagePromise({
+                type: D + "engine_restore",
+                entry_id: this._entryId,
+                payload: this._restoreFile,
+              });
+              this._notice = `已還原：${res.groups} 個群組・${res.thresholds} 個門檻值・${res.entity_groups} 個實體群組。`;
+              this._restoreFile = null;
+              this._restoreSummary = null;
+              this._restoreConfirmText = "";
+              this._restoreErr = "";
+              await this._loadState();
+            } catch (e) {
+              this._restoreErr = "還原失敗：" + String((e && (e.message) || e.code) || e);
+            }
+            this._restoreBusy = false;
+            this._render();
           });
           break;
         case "backup-save":

@@ -26,6 +26,12 @@ npm test           # node --test（model 層單元測試）
 npm run build      # → uninus-greenhouse-rule-engine-card.js
 ```
 
+版本 0.9.2 — 版權宣告＋版本資訊＋還原功能（2026-12-23）：頁尾版權宣告
+（© 合一智聯科技 Uninus・版權所有，恒常可見）；說明頁新增「版本資訊」
+（卡片版本＋引擎版本——引擎版本取後端 storage_health.engine_version，需後端
+v0.6.2+）；資料頁新增「還原（從備份檔）」——選整機備份檔→核對摘要→輸入
+RESTORE 確認→engine_restore 還原整機（覆蓋目前所有設定，打字確認防誤操作）。
+測試 47 全綠。
 版本 0.9.1 — 資料分頁備份區渲染修正（2026-12-23）：v0.9.0 收斂時漏刪
 _renderBackupPanel 頂部的 v0.8 _backupOpen 守衛（_backupOpen 已移除 →
 !undefined 短路 → 整個備份區不渲染）。修正＋實機驗證三功能。
