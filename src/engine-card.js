@@ -190,7 +190,6 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._loading = true;
     this._sensorQuery = "";
     this._tplKey = TEMPLATES[0].key;
-    this._m8 = null;
     const root = this.attachShadow({ mode: "open" });
     root.innerHTML = `<style>${STYLES}</style><div class="rc" part="card"></div>`;
     this._el = root.querySelector(".rc");
@@ -440,41 +439,6 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       this._notice = "收編門檻寫入失敗：" + ((e && e.message) || String(e));
     }
     this._loadState();
-  }
-
-  async _m8Scan() {
-    const entryId = this._entryId;
-    if (!entryId || !this._hass) return;
-    try {
-      const res = await this._hass.connection.sendMessagePromise({
-        type: D + "m8_scan", entry_id: entryId,
-      });
-      this._m8 = res.candidates || res || [];
-      if (!Array.isArray(this._m8)) this._m8 = [];
-    } catch (e) {
-      this._notice = "M8 掃描失敗：" + ((e && e.message) || String(e));
-      this._m8 = [];
-    }
-    this._render();
-  }
-
-  async _m8Import(rcEntryId) {
-    const entryId = this._entryId;
-    if (!entryId || !this._hass) return;
-    try {
-      const res = await this._hass.connection.sendMessagePromise({
-        type: D + "m8_import", entry_id: entryId, rc_entry_id: rcEntryId,
-      });
-      this._m8 = null;
-      await this._loadState();
-      this._notice = `已匯入 M8：${res.rules} 條規則（群組「${res.group_id}」）——引擎為驅動權威。`;
-    } catch (e) {
-      const msg = (e && e.message) || String(e);
-      this._notice = e && e.code === "claim_conflict"
-        ? "M8 匯入失敗——驅動目標與現有群組衝突。"
-        : "M8 匯入失敗：" + msg;
-    }
-    this._render();
   }
 
   // -------------------------------------------------------------------- drag
@@ -1022,19 +986,6 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       html += `<span style="margin-right:14px"><b>${esc(t.name)}</b>：${esc(t.description)}</span>`;
     });
     html += `</div></div>`;
-    html += `<div class="sec"><h3>M8（rollup-causal）bridge</h3><div class="row">
-      <button data-act="m8-scan" class="btn sec">掃描 rollup-causal entries</button>
-      <span class="muted">安裝後 M8 規則預設已自動匯入為群組；此處可手動重新匯入（就地更新）。</span>
-    </div>`;
-    if (this._m8) {
-      if (!this._m8.length) {
-        html += `<div class="row muted">沒有候選 entry。</div>`;
-      }
-      this._m8.forEach((c) => {
-        html += `<div class="row"><span>${esc(c.title || c.entry_id)}</span><span class="audit">${c.rule_count} 條規則</span><span style="flex:1"></span><button data-act="m8-import" data-rc="${esc(c.entry_id)}" class="btn sec">匯入</button></div>`;
-      });
-    }
-    html += `</div>`;
     html += `<div class="sec"><h3>說明</h3><div class="doc"><ul>
       <li><strong>雙軌語義</strong>：控制軌（含驅動類動作）＝first-match 有序鏈——每群組每輪只有一條勝出，其餘標記為遮蔽；研判軌（無驅動類動作）＝evaluate-all，全部命中都記錄＋發事件。</li>
       <li><strong>D5 驅動開關</strong>（entry 級，預設關）：關＝只研判＋記錄，驅動類動作顯示「僅記錄」；研判類動作（服務／事件）不受 D5 閘控。</li>
@@ -1640,12 +1591,6 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
             this._notice = `已新增範本群組「${g.name}」——填好感測器／門檻／目標後儲存。`;
             this._markDirty();
           });
-          break;
-        case "m8-scan":
-          node.addEventListener("click", () => this._m8Scan());
-          break;
-        case "m8-import":
-          node.addEventListener("click", () => this._m8Import(node.getAttribute("data-rc")));
           break;
         default:
           break;
