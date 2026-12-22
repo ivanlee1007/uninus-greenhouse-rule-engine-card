@@ -149,7 +149,9 @@ const STYLES = `
   .ep-chips { display: flex; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--divider-color, #3a4048); flex-wrap: wrap; }
   .ep-chip { border: 1px solid var(--divider-color, #4a505c); border-radius: 10px; padding: 1px 9px;
     font-size: 11.5px; font-family: inherit; color: var(--secondary-text-color, #9fb0c0); cursor: pointer; background: transparent; }
-  .ep-chip.on { color: var(--primary-color, #6db3f2); border-color: var(--primary-color, #6db3f2); background: #16222c; }
+  .ep-chip.on { color: var(--primary-color, #6db3f2); border-color: var(--primary-color, #6db3f2);
+    background: rgba(127, 127, 127, .14);
+    background: color-mix(in srgb, var(--primary-color, #1f6feb) 16%, transparent); }
   .ep-list { overflow-y: auto; max-height: 330px; }
   .ep-gh { position: sticky; top: 0; background: var(--secondary-background-color, #262b33);
     color: var(--secondary-text-color, #9fb0c0); font-size: 11px; padding: 3px 12px; letter-spacing: .5px;
@@ -157,7 +159,11 @@ const STYLES = `
   .ep-row { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 6px 12px;
     cursor: pointer; border: 0; border-bottom: 1px solid var(--divider-color, #343a42);
     background: transparent; color: inherit; font-size: 13px; font-family: inherit; }
-  .ep-row:hover, .ep-row.act { background: #22303c; }
+  /* theme-adaptive: rgba gray fallback, then primary-tint via color-mix so
+     light themes get a pale tint under dark text and dark themes keep the
+     subtle mockup highlight (hardcoded dark bg was invisible-on-light). */
+  .ep-row:hover, .ep-row.act { background: rgba(127, 127, 127, .16);
+    background: color-mix(in srgb, var(--primary-color, #1f6feb) 14%, transparent); }
   .ep-row.current { background: var(--primary-background-color, #10161d); box-shadow: inset 3px 0 0 var(--primary-color, #1f6feb); }
   .ep-row mark { background: #5b4a12; color: #ffe08a; border-radius: 2px; padding: 0 1px; }
   .ep-ic { width: 22px; height: 22px; border-radius: 5px; display: inline-flex; align-items: center;

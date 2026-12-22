@@ -26,6 +26,9 @@ npm test           # node --test（model 層單元測試）
 npm run build      # → uninus-greenhouse-rule-engine-card.js
 ```
 
+版本 0.4.2 — 淺色主題修正（2026-12-22）：選取窗列的 hover／鍵盤選取態背景與 chip 選取態
+背景原為硬編碼深色（#22303c／#16222c），在淺色主題 HA 上形成深底深字、內容不可辨；
+改為 theme-adaptive 的 color-mix 主色渲染（中性灰 rgba 後援）。
 版本 0.4.1 — Entity Picker 對齊方案1定案（2026-12-22）：修復 v0.4.0 選取窗
 未套用到樣式的缺陷（彈層掛在 shadowRoot、舊 CSS 選擇器誤帶 .rc 前綴）；
 感測器／動作目標／比較目標欄位改為 pill 顯示（網域圖示＋名稱＋ID＋狀態
