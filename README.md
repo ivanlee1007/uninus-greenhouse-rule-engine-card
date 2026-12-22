@@ -26,6 +26,11 @@ npm test           # node --test（model 層單元測試）
 npm run build      # → uninus-greenhouse-rule-engine-card.js
 ```
 
+版本 0.7.2 — 自動儲存補丁（2026-12-22）：v0.7.0 的排程掛在 _markDirty，但
+輸入編輯走 noRerenderInput 閉包（保焦partial重渲染、直接設
+_dirty）→繞過排程→打字從不觸發自動儲存（實機發現）。補：閉包內
+加 _scheduleAutoSave（grep 確認這是唯一繞過點）。另：v0.7.1 修正 tooltip
+簡體字＋bundle unicode 跳脫造成掃描假陰性（scan src 才 build 的流程修正）。
 版本 0.7.0 — 自動儲存（2026-12-22）：工具列新增「自動儲存」開關（個人偏好存本瀏覽器，
 卡片配置 auto_save 可設站點預設）。啟用後任何編輯重新計時 3 秒→靜置自動儲存
 （驗證通過才存；錯誤時暫緩並顯示原因、不跳頁）。手動儲存/重載/切換

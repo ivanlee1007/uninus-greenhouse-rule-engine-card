@@ -1688,6 +1688,10 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       const act = node.getAttribute("data-act");
       const noRerenderInput = () => {
         this._dirty = true;
+        // v0.7.2: input edits bypass _markDirty (focus-preserving partial
+        // re-render) — arm the auto-save debounce here too, or name/condition/
+        // threshold typing would never trigger it (field-found in v0.7.1).
+        this._scheduleAutoSave();
         const sv = this._el.querySelector('[data-act="save"]');
         if (sv) sv.textContent = "儲存 ●";
       };
