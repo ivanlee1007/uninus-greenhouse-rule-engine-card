@@ -83,6 +83,10 @@ const ENT_DETAIL_KEY = "uninus-ec-entdetail";
 // auto-save; a validation failure holds it and says why (no tab jumping).
 const AUTO_SAVE_KEY = "uninus-ec-autosave";
 const AUTO_SAVE_DELAY_MS = 3000;
+// Group collapse (v0.15.0): per-group fold state for the 規則鏈 tab —
+// personal preference, localStorage by group id (unsaved groups fall back
+// to a session-scoped _seq key that is never persisted).
+const GROUP_COLLAPSE_KEY = "uninus-ec-groupcollapse";
 // Recently-picked entities for the picker's 最近使用 section (newest first).
 function ecRecentsKey() {
   return ENT_DETAIL_KEY.split("-")[0] + "-ec-" + "recents";
@@ -184,6 +188,8 @@ const STYLES = `
     h3.ghead-over { outline: 2px dashed var(--primary-color, #03a9f4); outline-offset: -2px; border-radius: 6px; }
     tr.drop-zone > td { border: 1px dashed var(--divider-color, rgba(127,127,127,.4)); border-radius: 6px; }
     tr.drop-zone.drag-over > td { border-color: var(--primary-color, #03a9f4); }
+    .g-collapse { background: none; border: none; cursor: pointer; color: inherit; font-size: 12px; padding: 2px 6px; border-radius: 4px; line-height: 1; }
+    .g-collapse:hover { background: var(--secondary-background-color, rgba(127,127,127,.18)); }
   .ep-list { overflow-y: auto; max-height: 330px; }
   .ep-gh { position: sticky; top: 0; background: var(--secondary-background-color, #262b33);
     color: var(--secondary-text-color, #9fb0c0); font-size: 11px; padding: 3px 12px; letter-spacing: .5px;
@@ -308,6 +314,13 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._dragOver = null;
     this._dragGroup = null;
     this._dragOverGroup = null; // v0.14.0: cross-group drag indicator target
+    // v0.15.0: collapsed group ids — personal view preference (localStorage).
+    this._collapsed = new Set();
+    try {
+      const rawCollapsed = localStorage.getItem(GROUP_COLLAPSE_KEY);
+      const arrCollapsed = rawCollapsed ? JSON.parse(rawCollapsed) : [];
+      if (Array.isArray(arrCollapsed)) arrCollapsed.forEach((x) => this._collapsed.add(String(x)));
+    } catch { /* storage blocked (private mode etc.) */ }
     this._testHits = null;
     this._hitIds = null;
     this._q = "";
@@ -872,6 +885,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       const last = (g.rules || []).length - 1;
       if (from !== last) {
         g.rules = moveItem(g.rules, from, last);
+        this._ensureExpanded(gi); // v0.15.0: show where it landed
         this._markDirty();
       }
     } else {
@@ -880,9 +894,42 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       if (groups) {
         this._staged.groups = groups;
         this._notice = `已將規則移至「${target.name || "未命名"}」群組末尾。`;
+        this._ensureExpanded(gi); // v0.15.0: show where it landed
         this._markDirty();
       }
     }
+  }
+
+  /** v0.15.0: collapse key — persisted group ids when the group has one,
+   *  otherwise a session-scoped _seq key (unsaved groups never persist). */
+  _groupCollapseKey(g) {
+    return g && g.id ? String(g.id) : "_seq:" + (g && g._seq);
+  }
+
+  _toggleCollapse(gi) {
+    const g = this._staged.groups[gi];
+    if (!g) return;
+    const key = this._groupCollapseKey(g);
+    if (this._collapsed.has(key)) this._collapsed.delete(key);
+    else this._collapsed.add(key);
+    this._persistCollapsed();
+    // View-only state: plain re-render — never dirties the staged edits.
+    this._render();
+  }
+
+  _persistCollapsed() {
+    const ids = [];
+    this._collapsed.forEach((k) => { if (!k.startsWith("_seq:")) ids.push(k); });
+    try { localStorage.setItem(GROUP_COLLAPSE_KEY, JSON.stringify(ids)); } catch { /* ignore */ }
+  }
+
+  /** v0.15.0: a drop into a collapsed group auto-expands it so the moved
+   *  rule is visible where it landed. */
+  _ensureExpanded(gi) {
+    const g = this._staged.groups[gi];
+    if (!g) return;
+    const key = this._groupCollapseKey(g);
+    if (this._collapsed.delete(key)) this._persistCollapsed();
   }
 
   // ------------------------------------------------------------------ render
@@ -1328,7 +1375,11 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       ].join(" ").toLowerCase();
       return hay.includes(q);
     });
+    // v0.15.0: per-group fold — a collapsed group renders its header only.
+    const ckey = this._groupCollapseKey(g);
+    const collapsed = this._collapsed.has(ckey);
     let html = `<div class="sec"><h3 data-act="g-head" data-gi="${gi}">
+      <button type="button" class="g-collapse" data-act="g-collapse" data-gi="${gi}" title="${collapsed ? "展開此群組" : "收合此群組"}">${collapsed ? "▶" : "▼"}</button>
       <input style="width:190px" data-act="g-name" data-gi="${gi}" value="${esc(g.name)}" placeholder="群組名稱">
       <label class="ck" title="啟用群組"><input type="checkbox" data-act="g-enabled" data-gi="${gi}"${g.enabled ? " checked" : ""}>啟用</label>
       <label class="ck" title="自動控制（manual＝控制軌暫停，研判軌仍記錄）"><input type="checkbox" data-act="g-auto" data-gi="${gi}"${g.auto_master ? " checked" : ""}>自動控制</label>
@@ -1341,6 +1392,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       <button data-act="add-rule" data-gi="${gi}" class="btn">＋ 規則</button>
       <button data-act="g-del" data-gi="${gi}" class="btn danger">刪除群組</button>
     </h3>`;
+    if (!collapsed) {
     html += `<table class="ft"><thead><tr><th>#</th><th></th><th></th><th>規則</th><th>條件</th><th>觸發</th><th>動作</th><th>最近命中</th><th>計數</th><th></th></tr></thead><tbody>`;
     list.forEach((r) => {
       const i = (g.rules || []).indexOf(r);
@@ -1377,7 +1429,9 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       // aim at the group body (user report: 無法拖入).
       html += `<tr class="drop-zone" data-act="rule-drop" data-gi="${gi}"><td colspan="10" class="muted" style="padding:10px">尚無符合的規則——按「＋ 規則」開始、調整篩選，或拖曳規則列到此附加到末尾。</td></tr>`;
     }
-    html += `</tbody></table></div>`;
+    html += `</tbody></table>`;
+    }
+    html += `</div>`;
     return html;
   }
 
@@ -1760,6 +1814,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       <li><strong>稽核</strong>：每次命中（含 cooldown 抑制與截止）進環形緩衝＋事件；記錄顯示派工結果（已執行／失敗／跳過）與回授狀態。</li>
       <li><strong>規則引用感測器</strong>：${refs.length ? refs.map((r) => this._entLabel(r)).join("、") : "（尚無）"}</li>
       <li><strong>Entity 顯示</strong>：規則中的 entity 以 friendly name 顯示（entity_id 收在 tooltip）；頁首「ID 附註」「狀態徽章」為兩個獨立開關，可疊加顯示，個人偏好存於瀏覽器（localStorage），全站預設由卡片設定 entity_detail_id／entity_detail_state 決定；entity 不存在時一律顯示 ID＋⚠，永不空白。</li>
+      <li><strong>群組收合</strong>：規則鏈分頁每個群組標題最左側的 ▼／▶ 按鈕可收合／展開該群組的規則表（省畫面空間）；收合狀態以群組 id 存於本瀏覽器（個人偏好，與 ID 附註／狀態徽章同類）。收合中的群組仍可在標題列拖放規則（附加到末尾、自動展開）。收合純屬檢視偏好，不影響規則資料與派工。</li>
       <li><strong>Entity 選擇器</strong>：感測器、動作目標與比較目標欄位以 pill 顯示（網域圖示＋名稱＋ID＋狀態徽章，✕ 一鍵清除）；點擊 pill 開啟選取窗——可用中文名稱或 entity_id 搜尋（比對結果高亮）、領域 chips 附數量、依網域分組並置頂最近使用；↑↓ 移動、Enter 選定、Esc 關閉；選取窗底部「⌨ 手動輸入 entity_id」保留自由輸入。總覽查詢欄維持文字輸入＋▾。</li>
       <li><strong>實體群組</strong>：action 可選一個實體群組取代單一目標——引擎展開後逐成員驅動（一個 action 一個 step，紀錄顯示 n/N 與逐成員回授）。全部成員回授達標才算確認；on_failure 為群組層級（失敗即停＝首個失敗後其餘成員跳過）；delay_after 整組完成後只套一次；空群組記錄 no-members、不驅動（警告徽章）；獨佔（one-target-one-group）在成員層級成立；被規則引用的群組無法刪除（group_in_use＋引用清單）。</li>
       <li><strong>儲存</strong>＝entity_group_save＋thresholds_save＋group_delete＋entity_group_delete＋group_save 整份原子寫（實體群組先存，規則引用驗證在群組存在後才跑）；存檔不觸發動作（避免 surprise-fire）；Dry-run 永不驅動。</li>
@@ -2712,6 +2767,12 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
             this._dropAppendTo(gi);
             this._resetDrag();
           });
+          break;
+        }
+        case "g-collapse": {
+          // v0.15.0: fold/unfold this group's rule table (view preference).
+          const gi = Number(node.getAttribute("data-gi") || -1);
+          node.addEventListener("click", () => this._toggleCollapse(gi));
           break;
         }
         case "g-head": {
