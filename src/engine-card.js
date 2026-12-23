@@ -94,6 +94,9 @@ const AUTO_SAVE_DELAY_EDIT_MS = 30000;
 // personal preference, localStorage by group id (unsaved groups fall back
 // to a session-scoped _seq key that is never persisted).
 const GROUP_COLLAPSE_KEY = "uninus-ec-groupcollapse";
+// v0.17.1: last active tab — personal view preference (localStorage), so a
+// browser reload lands on the tab the user was working in (was: always 總覽).
+const TAB_KEY = "uninus-ec-tab";
 // v0.15.1: crisp theme-aware fold chevron (inline SVG) — replaces the
 // ▼/▶ text glyphs (user feedback: 太俗). Points down when expanded,
 // right when collapsed; the stroke follows currentColor (light/dark
@@ -342,7 +345,13 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._actuation = false;
     this._semantics = "";
     this._dirty = false;
+    // v0.17.1: restore the last active tab (per-browser preference); an
+    // invalid or stale key falls back to 總覽.
     this._tab = "overview";
+    try {
+      const savedTab = localStorage.getItem(TAB_KEY);
+      if (savedTab && TABS.some(([k]) => k === savedTab)) this._tab = savedTab;
+    } catch { /* storage blocked (private mode etc.) */ }
     this._openRule = null;
     this._dragFrom = null;
     this._dragOver = null;
@@ -2411,6 +2420,8 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         case "tab":
           node.addEventListener("click", () => {
             this._tab = node.getAttribute("data-tab") || "overview";
+            // v0.17.1: persist the explicit tab choice — a browser reload keeps it.
+            try { localStorage.setItem(TAB_KEY, this._tab); } catch { /* ignore */ }
             this._render();
             if (this._tab === "data") this._refreshDataTab();
           });
