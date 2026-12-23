@@ -87,6 +87,11 @@ const AUTO_SAVE_DELAY_MS = 3000;
 // personal preference, localStorage by group id (unsaved groups fall back
 // to a session-scoped _seq key that is never persisted).
 const GROUP_COLLAPSE_KEY = "uninus-ec-groupcollapse";
+// v0.15.1: crisp theme-aware fold chevron (inline SVG) — replaces the
+// ▼/▶ text glyphs (user feedback: 太俗). Points down when expanded,
+// right when collapsed; the stroke follows currentColor (light/dark
+// theme text), round caps keep it elegant at any zoom.
+const G_CHEVRON = `<svg class="g-chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 L6 7.5 L9 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 // Recently-picked entities for the picker's 最近使用 section (newest first).
 function ecRecentsKey() {
   return ENT_DETAIL_KEY.split("-")[0] + "-ec-" + "recents";
@@ -188,8 +193,10 @@ const STYLES = `
     h3.ghead-over { outline: 2px dashed var(--primary-color, #03a9f4); outline-offset: -2px; border-radius: 6px; }
     tr.drop-zone > td { border: 1px dashed var(--divider-color, rgba(127,127,127,.4)); border-radius: 6px; }
     tr.drop-zone.drag-over > td { border-color: var(--primary-color, #03a9f4); }
-    .g-collapse { background: none; border: none; cursor: pointer; color: inherit; font-size: 12px; padding: 2px 6px; border-radius: 4px; line-height: 1; }
+    .g-collapse { background: none; border: none; cursor: pointer; color: inherit; padding: 3px 5px; border-radius: 5px; line-height: 0; display: inline-flex; align-items: center; }
     .g-collapse:hover { background: var(--secondary-background-color, rgba(127,127,127,.18)); }
+    .g-collapse .g-chev { transition: transform .15s ease; }
+    .g-collapse.collapsed .g-chev { transform: rotate(-90deg); }
   .ep-list { overflow-y: auto; max-height: 330px; }
   .ep-gh { position: sticky; top: 0; background: var(--secondary-background-color, #262b33);
     color: var(--secondary-text-color, #9fb0c0); font-size: 11px; padding: 3px 12px; letter-spacing: .5px;
@@ -1379,7 +1386,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     const ckey = this._groupCollapseKey(g);
     const collapsed = this._collapsed.has(ckey);
     let html = `<div class="sec"><h3 data-act="g-head" data-gi="${gi}">
-      <button type="button" class="g-collapse" data-act="g-collapse" data-gi="${gi}" title="${collapsed ? "展開此群組" : "收合此群組"}">${collapsed ? "▶" : "▼"}</button>
+      <button type="button" class="g-collapse${collapsed ? " collapsed" : ""}" data-act="g-collapse" data-gi="${gi}" title="${collapsed ? "展開此群組" : "收合此群組"}" aria-expanded="${collapsed ? "false" : "true"}">${G_CHEVRON}</button>
       <input style="width:190px" data-act="g-name" data-gi="${gi}" value="${esc(g.name)}" placeholder="群組名稱">
       <label class="ck" title="啟用群組"><input type="checkbox" data-act="g-enabled" data-gi="${gi}"${g.enabled ? " checked" : ""}>啟用</label>
       <label class="ck" title="自動控制（manual＝控制軌暫停，研判軌仍記錄）"><input type="checkbox" data-act="g-auto" data-gi="${gi}"${g.auto_master ? " checked" : ""}>自動控制</label>
