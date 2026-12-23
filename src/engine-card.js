@@ -66,6 +66,7 @@ import {
   thresholdToSave,
   validateStagedDetailed, summarizeValidation,
   condAtPath, condParentAt, insertCondAt, removeCondAt, effectiveAutoSaveDelay,
+  moveCondAt, canMoveCondTo,
   entityCandidates, SENSOR_PICKER_DOMAINS, ACT_PICKER_DOMAINS,
   entDetailParts, entStateTone,
   epDomainLabel, epDomainIcon, epStateChip, epPushRecent, epSectionize,
@@ -162,6 +163,14 @@ const STYLES = `
   .rc tr.tr-invalid td { box-shadow: inset 3px 0 0 #b71c1c; }
   .rc tr.tr-invalid td.nm { color: #ff9d9d; }
   .rc .row.invalid { outline: 1px solid #8a2f2f; border-radius: 6px; }
+  /* v0.17.0: condition drag & drop + move buttons/menu. */
+  .rc .row[draggable="true"] { cursor: grab; }
+  .rc .row.dragging { opacity: .45; }
+  .rc .row.cond-drop { outline: 2px dashed var(--primary-color, #03a9f4); outline-offset: -2px; border-radius: 6px; }
+  .rc .cond-sec.cond-drop-root { outline: 2px dashed var(--primary-color, #03a9f4); outline-offset: -2px; border-radius: 6px; }
+  .rc .btn[disabled] { opacity: .4; cursor: default; }
+  .rc .btn.mini { padding: 2px 7px; font-size: 12px; }
+  .rc .cond-mv-panel { border: 1px dashed var(--divider-color, #4a505c); border-radius: 6px; margin: 4px 0 6px 18px; padding: 6px 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .rc .ep-wrap { display: inline-flex; align-items: center; gap: 0; }
   .rc .ep-wrap input { border-top-right-radius: 0; border-bottom-right-radius: 0; }
   .rc .ep-btn { padding: 4px 7px; font-family: inherit; border: 1px solid var(--divider-color, #4a505c); border-left: 0; border-radius: 0 6px 6px 0; background: var(--secondary-background-color, #262b33); cursor: pointer; color: var(--secondary-text-color, #9fb0c0); font-size: 12px; }
@@ -372,6 +381,8 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._notice = "";
     this._storageHealth = null; // v0.4.3 storage_health view (null = old backend)
     this._autoSaveTimer = null; // v0.7.0 pending auto-save debounce
+    this._condDrag = null; // v0.17.0 {gi, ri, path} while dragging a condition row
+    this._condMoveMenu = null; // v0.17.0 {gi, ri, path} while the move-to menu is open
     // v0.8.x backup settings (v0.9.0: lives in the 資料 tab — writes the
     // SAME entry options as the native options flow, actuation preserved).
     this._backupForm = null;
@@ -977,6 +988,137 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     if (this._collapsed.delete(key)) this._persistCollapsed();
   }
 
+  // --------------------------------------------- condition moves (v0.17.0)
+  // Drag & drop + button fallback for reordering / nesting conditions. Rows
+  // carry data-path (node address) + data-condrow; the model's moveCondAt
+  // enforces the guards (cycle, depth cap) the UI offers as targets.
+  _condRuleOf(gi, ri) {
+    const g = this._staged.groups[gi];
+    return g ? g.rules[ri] : null;
+  }
+  _condMoveBtns(path, gi, ri) {
+    const r = this._condRuleOf(gi, ri);
+    const parent = r && r.conditions ? condParentAt(r.conditions, path) : null;
+    const n = parent && Array.isArray(parent.children) ? parent.children.length : 0;
+    const idx = path.length ? path[path.length - 1] : -1;
+    const addr = `data-path="${path.join(".")}" data-gi="${gi}" data-i="${ri}"`;
+    return `<button data-act="cond-up" ${addr} class="btn sec mini"${idx <= 0 ? " disabled" : ""} title="上移">↑</button>`
+      + `<button data-act="cond-down" ${addr} class="btn sec mini"${idx >= n - 1 ? " disabled" : ""} title="下移">↓</button>`
+      + `<button data-act="cond-move" ${addr} class="btn sec mini" title="移入群組／頂層（也可以直接拖曳）">→</button>`;
+  }
+  _condMovePanelIfOpen(gi, ri, path) {
+    const m = this._condMoveMenu;
+    if (!m || m.gi !== gi || m.ri !== ri || !_pathsEq(m.path, path)) return "";
+    return this._renderCondMovePanel(gi, ri, m.path);
+  }
+  _renderCondMovePanel(gi, ri, fromPath) {
+    const r = this._condRuleOf(gi, ri);
+    if (!r || !r.conditions) return "";
+    const root = r.conditions;
+    const btns = [];
+    if (canMoveCondTo(root, fromPath, [])) {
+      btns.push(`<button data-act="cond-mv" data-path="" data-gi="${gi}" data-i="${ri}" class="btn sec mini">頂層</button>`);
+    }
+    const walk = (node, path) => {
+      (node.children || []).forEach((ch, k) => {
+        if (ch && Array.isArray(ch.children)) {
+          const p = path.concat(k);
+          if (canMoveCondTo(root, fromPath, p)) {
+            btns.push(`<button data-act="cond-mv" data-path="${p.join(".")}" data-gi="${gi}" data-i="${ri}" class="btn sec mini">群組（${esc(LOGIC_LABELS[ch.logic] || ch.logic)}・${ch.children.length}條件）</button>`);
+          }
+          walk(ch, p);
+        }
+      });
+    };
+    walk(root, []);
+    return `<div class="cond-mv-panel"><span class="muted">移入：</span>${btns.join("")}`
+      + `<button data-act="cond-mv-cancel" data-gi="${gi}" data-i="${ri}" class="btn mini">取消</button></div>`;
+  }
+  _condWithinSubtree(tp, fp) {
+    // tp inside fp's subtree (fp itself or a descendant)? fp is the shorter.
+    return tp.length >= fp.length && fp.every((x, i) => x === tp[i]);
+  }
+  _clearCondDropMarks() {
+    if (!this._el) return;
+    this._el.querySelectorAll(".cond-drop").forEach((n) => n.classList.remove("cond-drop"));
+    this._el.querySelectorAll(".cond-drop-root").forEach((n) => n.classList.remove("cond-drop-root"));
+  }
+  _resetCondDrag() {
+    this._condDrag = null;
+    if (!this._el) return;
+    this._clearCondDropMarks();
+    this._el.querySelectorAll(".dragging").forEach((n) => n.classList.remove("dragging"));
+  }
+  _onCondDragStart(node, gi, ri, ev) {
+    const t = ev.target;
+    // Never start a row drag from an interactive control — selects/inputs/
+    // buttons/pills keep their native click & focus behavior.
+    if (t && t.closest && t.closest("input,select,button,textarea,.ep-pill,.seg")) {
+      ev.preventDefault();
+      return;
+    }
+    this._condDrag = { gi, ri, path: _parsePath(node.getAttribute("data-path")) };
+    if (ev.dataTransfer) {
+      ev.dataTransfer.effectAllowed = "move";
+      try { ev.dataTransfer.setData("text/plain", node.getAttribute("data-path") || ""); } catch { /* older browsers */ }
+    }
+    node.classList.add("dragging");
+  }
+  _onCondDragOver(node, gi, ri, ev) {
+    ev.stopPropagation(); // rows shield the root drop area underneath them
+    const d = this._condDrag;
+    if (!d || d.gi !== gi || d.ri !== ri) return;
+    const tp = _parsePath(node.getAttribute("data-path"));
+    // Illegal target (own subtree): no indicator, no drop. Same discipline as
+    // the rule-row drag (v0.5.1): indicators are class toggles, NEVER a
+    // re-render — a re-render destroys the dragged node and Chrome cancels.
+    if (this._condWithinSubtree(tp, d.path)) return;
+    ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+    this._clearCondDropMarks();
+    node.classList.add("cond-drop");
+  }
+  _onCondDropRow(node, gi, ri, ev) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const d = this._condDrag;
+    this._resetCondDrag();
+    if (!d || d.gi !== gi || d.ri !== ri) return;
+    const r = this._condRuleOf(gi, ri);
+    if (!r || !r.conditions) return;
+    const tp = _parsePath(node.getAttribute("data-path"));
+    let ok = false;
+    if (node.getAttribute("data-cndkind") === "group") {
+      // Drop on a group row = move INTO it (append at end).
+      const g = condAtPath(r.conditions, tp);
+      if (g && Array.isArray(g.children)) {
+        ok = moveCondAt(r.conditions, d.path, tp, g.children.length);
+      }
+    } else {
+      // Drop on a leaf row = take that row's slot inside its parent
+      // (moveItem convention, same as the rule-row drag).
+      ok = moveCondAt(r.conditions, d.path, tp.slice(0, -1), tp[tp.length - 1]);
+    }
+    if (ok) this._markDirty();
+  }
+  _onCondRootDragOver(node, gi, ri, ev) {
+    const d = this._condDrag;
+    if (!d || d.gi !== gi || d.ri !== ri) return;
+    ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+    this._clearCondDropMarks();
+    node.classList.add("cond-drop-root");
+  }
+  _onCondRootDrop(node, gi, ri, ev) {
+    ev.preventDefault();
+    const d = this._condDrag;
+    this._resetCondDrag();
+    if (!d || d.gi !== gi || d.ri !== ri) return;
+    const r = this._condRuleOf(gi, ri);
+    if (!r || !r.conditions || !Array.isArray(r.conditions.children)) return;
+    if (moveCondAt(r.conditions, d.path, [], r.conditions.children.length)) this._markDirty();
+  }
+
   // ------------------------------------------------------------------ render
   _render() {
     this._closePicker();
@@ -1528,7 +1670,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     if (Array.isArray(c.children)) {
       const errs = this._errsAt((e) => e.gi === gi && e.ri === ri && _pathsEq(e.ciPath, path));
       const indent = path.length * 16;
-      let html = `<div class="row${errs ? " invalid" : ""}" style="margin-left:${indent}px;border-left:2px solid var(--divider-color);padding-left:10px">
+      let html = `<div class="row${errs ? " invalid" : ""}" draggable="true" data-condrow data-cndkind="group" data-path="${pStr}" data-gi="${gi}" data-i="${ri}" style="margin-left:${indent}px;border-left:2px solid var(--divider-color);padding-left:10px">
         <span class="muted">群組</span>
         <select data-act="c-logic" data-path="${pStr}" data-gi="${gi}" data-i="${ri}" title="群組邏輯：全部＝AND・任一＝OR">
           <option value="all"${c.logic !== "any" ? " selected" : ""}>${esc(LOGIC_LABELS.all)}</option>
@@ -1540,9 +1682,11 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         <button data-act="c-add" data-kind="compare" data-path="${pStr}" data-gi="${gi}" data-i="${ri}" class="btn sec">＋比較</button>
         <button data-act="c-add" data-kind="band" data-path="${pStr}" data-gi="${gi}" data-i="${ri}" class="btn sec">＋區間</button>
         <button data-act="c-add" data-kind="state" data-path="${pStr}" data-gi="${gi}" data-i="${ri}" class="btn sec">＋狀態</button>
-        ${path.length < 8 ? `<button data-act="c-add-group" data-path="${pStr}" data-gi="${gi}" data-i="${ri}" class="btn sec" title="在此群組內再插入一個子群組">＋群組</button>` : ""}
+        ${path.length < 7 ? `<button data-act="c-add-group" data-path="${pStr}" data-gi="${gi}" data-i="${ri}" class="btn sec" title="在此群組內再插入一個子群組（群組深度上限 7 層）">＋群組</button>` : ""}
+        ${this._condMoveBtns(path, gi, ri)}
         <button data-act="c-del" data-path="${pStr}" data-gi="${gi}" data-i="${ri}" class="btn danger" title="刪除整個群組">刪除群組</button>
       </div>`;
+      html += this._condMovePanelIfOpen(gi, ri, path);
       (c.children || []).forEach((ch, k) => {
         html += this._renderCondNode(ch, gi, ri, path.concat(k), thOpts);
       });
@@ -1551,7 +1695,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     const errs = this._errsAt((e) => e.gi === gi && e.ri === ri && _pathsEq(e.ciPath, path));
     const indent = (path.length - 1) * 16;
     const addr = `data-path="${pStr}" data-gi="${gi}" data-i="${ri}"`;
-    let html = `<div class="row${errs ? " invalid" : ""}"${indent ? ` style="margin-left:${indent}px"` : ""}>
+    let html = `<div class="row${errs ? " invalid" : ""}" draggable="true" data-condrow data-cndkind="leaf" data-path="${pStr}" data-gi="${gi}" data-i="${ri}"${indent ? ` style="margin-left:${indent}px"` : ""}>
       <select data-act="c-kind" ${addr}>${CONDITION_KINDS.map((k) => `<option value="${k}"${c.kind === k ? " selected" : ""}>${esc(CONDITION_LABELS[k] || k)}</option>`).join("")}</select>
       <span class="muted">感測器</span>
       ${this._entField("sensor", gi, ri, pStr, "", c.sensor, "點擊選擇感測器…")}`;
@@ -1566,7 +1710,8 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       html += `<select data-act="c-op" ${addr}>${OPS.map((o) => `<option value="${o}"${c.op === o ? " selected" : ""}>${esc(OP_LABELS[o])}</option>`).join("")}</select>`;
       html += this._targetEditor("target", c.target, gi, ri, pStr, thOpts);
     }
-    html += `<button data-act="c-del" ${addr} class="btn danger">刪除</button>${this._errHint(errs)}</div>`;
+    html += `${this._condMoveBtns(path, gi, ri)}<button data-act="c-del" ${addr} class="btn danger">刪除</button>${this._errHint(errs)}</div>`;
+    html += this._condMovePanelIfOpen(gi, ri, path);
     return html;
   }
 
@@ -1596,7 +1741,10 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       ${this._errHint(headErrs)}
     </div>`;
     // --- conditions
+    // v0.17.0: the whole condition section is one drop area — dropping on
+    // empty space or the header moves a condition to the top level (append).
     const node = r.conditions || { logic: "all", children: [] };
+    html += `<div class="cond-sec" data-condroot data-gi="${gi}" data-i="${ri}">`;
     html += `<div class="row">
       <h4 style="margin:0">條件</h4>
       <select data-act="c-logic" data-gi="${gi}" data-i="${ri}">
@@ -1613,6 +1761,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     (node.children || []).forEach((c, k) => {
       html += this._renderCondNode(c, gi, ri, [k], thOpts);
     });
+    html += `</div>`;
     // --- actions
     html += `<div class="row"><h4 style="margin:0">動作序列（依序執行）</h4><span style="flex:1"></span>
       <button data-act="a-add" data-gi="${gi}" data-i="${ri}" class="btn sec">＋ 動作</button></div>`;
@@ -2990,7 +3139,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
             if (!r) return;
             const p = node.getAttribute("data-path");
             const path = _parsePath(p);
-            if (path.length >= 8) return; // engine depth cap (validateNode)
+            if (path.length >= 7) return; // groups live at path length <= 7 (validateCond errors at depth >= 8)
             const g = p == null ? r.conditions : condAtPath(r.conditions, path);
             if (!g || !Array.isArray(g.children)) return;
             g.children.push({ logic: "all", children: [emptyCondition()] });
@@ -3288,9 +3437,75 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
             this._markDirty();
           });
           break;
+        // --- condition moves (v0.17.0)
+        case "cond-up":
+        case "cond-down": {
+          node.addEventListener("click", () => {
+            const r = R(node);
+            if (!r || !r.conditions) return;
+            const path = _parsePath(node.getAttribute("data-path"));
+            const parent = condParentAt(r.conditions, path);
+            if (!parent || !Array.isArray(parent.children)) return;
+            const idx = path[path.length - 1];
+            const to = act === "cond-up" ? idx - 1 : idx + 1;
+            if (to < 0 || to >= parent.children.length) return;
+            if (moveCondAt(r.conditions, path, path.slice(0, -1), to)) this._markDirty();
+          });
+          break;
+        }
+        case "cond-move": {
+          node.addEventListener("click", () => {
+            const gi = Number(node.getAttribute("data-gi"));
+            const ri = Number(node.getAttribute("data-i"));
+            const path = _parsePath(node.getAttribute("data-path"));
+            const m = this._condMoveMenu;
+            this._condMoveMenu = (m && m.gi === gi && m.ri === ri && _pathsEq(m.path, path))
+              ? null : { gi, ri, path };
+            this._render();
+          });
+          break;
+        }
+        case "cond-mv": {
+          node.addEventListener("click", () => {
+            const r = R(node);
+            const m = this._condMoveMenu;
+            if (!r || !r.conditions || !m) return;
+            const toPath = _parsePath(node.getAttribute("data-path"));
+            const g = toPath.length ? condAtPath(r.conditions, toPath) : r.conditions;
+            if (!g || !Array.isArray(g.children)) return;
+            this._condMoveMenu = null;
+            if (moveCondAt(r.conditions, m.path, toPath, g.children.length)) this._markDirty();
+            else this._render();
+          });
+          break;
+        }
+        case "cond-mv-cancel": {
+          node.addEventListener("click", () => {
+            this._condMoveMenu = null;
+            this._render();
+          });
+          break;
+        }
         default:
           break;
       }
+    });
+    // v0.17.0: condition drag & drop — rows and the root drop area carry
+    // data-condrow / data-condroot (not data-act), so bind them in a second
+    // pass (same state-based pattern as the rule-row drag).
+    this._el.querySelectorAll("[data-condrow]").forEach((node) => {
+      const gi = Number(node.getAttribute("data-gi"));
+      const ri = Number(node.getAttribute("data-i"));
+      node.addEventListener("dragstart", (ev) => this._onCondDragStart(node, gi, ri, ev));
+      node.addEventListener("dragover", (ev) => this._onCondDragOver(node, gi, ri, ev));
+      node.addEventListener("drop", (ev) => this._onCondDropRow(node, gi, ri, ev));
+      node.addEventListener("dragend", () => this._resetCondDrag());
+    });
+    this._el.querySelectorAll("[data-condroot]").forEach((node) => {
+      const gi = Number(node.getAttribute("data-gi"));
+      const ri = Number(node.getAttribute("data-i"));
+      node.addEventListener("dragover", (ev) => this._onCondRootDragOver(node, gi, ri, ev));
+      node.addEventListener("drop", (ev) => this._onCondRootDrop(node, gi, ri, ev));
     });
   }
 

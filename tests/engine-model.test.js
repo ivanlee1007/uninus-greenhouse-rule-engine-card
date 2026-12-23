@@ -19,6 +19,7 @@ import {
   parseDataLines, formatDataLines, parseClaimConflict, resetActionDataForKind,
   ruleToJsonText, ruleFromJson,
   condAtPath, condParentAt, insertCondAt, removeCondAt, effectiveAutoSaveDelay,
+  moveCondAt, canMoveCondTo, condSubtreeGroupRelDepth,
 } from "../src/engine-model.js";
 
 test("config: normalize + stub", () => {
@@ -1242,4 +1243,79 @@ test("effectiveAutoSaveDelay: >=30s grace while the editor is open, base otherwi
   assert.equal(effectiveAutoSaveDelay(true, 45000, 30000), 45000);
   assert.equal(effectiveAutoSaveDelay(false, 0, 30000), 0);
   assert.equal(effectiveAutoSaveDelay(true, 30000, 30000), 30000);
+});
+test("moveCondAt: same-parent reorder follows the moveItem convention (v0.17.0)", () => {
+  const root = { logic: "all", children: [
+    { kind: "state", sensor: "a", op: "eq", value: "1" },
+    { kind: "state", sensor: "b", op: "eq", value: "2" },
+    { kind: "state", sensor: "c", op: "eq", value: "3" } ] };
+  assert.equal(moveCondAt(root, [0], [], 2), true);
+  assert.deepEqual(root.children.map((x) => x.sensor), ["b", "c", "a"]);
+  assert.equal(moveCondAt(root, [2], [], 2), false);
+  assert.equal(moveCondAt(root, [0], [], 0), false);
+});
+
+test("moveCondAt: cross-parent moves into and out of a group (v0.17.0)", () => {
+  const leafA = { kind: "state", sensor: "a", op: "eq", value: "1" };
+  const leafB = { kind: "state", sensor: "b", op: "eq", value: "2" };
+  const leafC = { kind: "state", sensor: "c", op: "eq", value: "3" };
+  const inner = { logic: "any", children: [leafA] };
+  const outer = { logic: "all", children: [inner, leafC] };
+  const root = { logic: "all", children: [outer, leafB] };
+  // Into: leafB (root idx 1) → inner (path [0,0]), append.
+  assert.equal(moveCondAt(root, [1], [0, 0], inner.children.length), true);
+  assert.equal(root.children.length, 1);
+  assert.deepEqual(inner.children.map((x) => x.sensor), ["a", "b"]);
+  // Out: inner → root (append); outer keeps leafC.
+  assert.equal(moveCondAt(root, [0, 0], [], 1), true);
+  assert.equal(root.children.length, 2);
+  assert.equal(root.children[1], inner);
+  assert.deepEqual(outer.children.map((x) => x.sensor), ["c"]);
+  // Into at index: leafC ([0,0]) → inner ([1]) at index 0.
+  assert.equal(moveCondAt(root, [0, 0], [1], 0), true);
+  assert.deepEqual(inner.children.map((x) => x.sensor), ["c", "a", "b"]);
+});
+
+test("moveCondAt: cycle guard — a group never lands in itself or its descendants (v0.17.0)", () => {
+  const g1 = { logic: "all", children: [ { logic: "any", children: [ { kind: "state", sensor: "x", op: "eq", value: "1" } ] } ] };
+  const root = { logic: "all", children: [g1] };
+  assert.equal(moveCondAt(root, [0], [0], 0), false);
+  assert.equal(moveCondAt(root, [0], [0, 0], 0), false);
+  assert.equal(canMoveCondTo(root, [0], [0, 0]), false);
+  assert.equal(canMoveCondTo(root, [0], []), true);
+  const root2 = { logic: "all", children: [ { logic: "any", children: [ { kind: "state", sensor: "y", op: "eq", value: "1" }, { kind: "state", sensor: "z", op: "eq", value: "2" } ] } ] };
+  // A leaf dropped on its OWN parent group is already inside → no-op.
+  assert.equal(moveCondAt(root2, [0, 1], [0], 2), false);
+  // Real reorder within the parent: y ([0,0]) → index 1 (after z).
+  assert.equal(moveCondAt(root2, [0, 0], [0], 1), true);
+  assert.deepEqual(root2.children[0].children.map((x) => x.sensor), ["z", "y"]);
+});
+
+test("moveCondAt + canMoveCondTo: depth cap mirrors validateCond (groups <= path length 7)", () => {
+  const leaf = { kind: "state", sensor: "s", op: "eq", value: "1" };
+  assert.equal(condSubtreeGroupRelDepth(leaf), 0);
+  assert.equal(condSubtreeGroupRelDepth({ logic: "all", children: [leaf] }), 0);
+  const g = { logic: "all", children: [{ logic: "any", children: [leaf] }] };
+  assert.equal(condSubtreeGroupRelDepth(g), 1);
+  const root = { logic: "all", children: [g, leaf] };
+  assert.equal(canMoveCondTo(root, [], [0]), false);
+  assert.equal(canMoveCondTo(root, [1], [0]), true);
+  assert.equal(canMoveCondTo(root, [9], [0]), false);
+  // GA has rel depth 5 (five wrapped group levels above its leaf).
+  let deep = { logic: "all", children: [leaf] };
+  for (let i = 0; i < 5; i++) deep = { logic: "all", children: [deep] };
+  assert.equal(condSubtreeGroupRelDepth(deep), 5);
+  const gb = { logic: "any", children: [leaf] };
+  const root2 = { logic: "all", children: [deep, gb] };
+  // 1 (target len) + 1 (GA new len) + 5 (rel) = 7 <= 7 → legal.
+  assert.equal(canMoveCondTo(root2, [0], [1]), true);
+  // One more level (rel 6) → 8 > 7 → illegal.
+  let deeper = { logic: "all", children: [leaf] };
+  for (let i = 0; i < 6; i++) deeper = { logic: "all", children: [deeper] };
+  const root3 = { logic: "all", children: [deeper, gb] };
+  assert.equal(canMoveCondTo(root3, [0], [1]), false);
+  assert.equal(moveCondAt(root3, [0], [1], 0), false);
+  // Leaves are uncapped: a leaf may land at any depth.
+  const root4 = { logic: "all", children: [leaf, deep] };
+  assert.equal(moveCondAt(root4, [0], [1], 0), true);
 });

@@ -430,6 +430,68 @@ export function removeCondAt(root, path) {
   return true;
 }
 
+// v0.17.0: drag & drop / button moves for the condition tree. Depth cap
+// mirrors validateCond: a GROUP at path length >= 8 is an engine error, so a
+// group may only live at path length <= 7; leaves are uncapped.
+export function condSubtreeGroupRelDepth(node) {
+  if (!node || !Array.isArray(node.children)) return 0;
+  let max = 0;
+  for (const ch of node.children) {
+    if (ch && Array.isArray(ch.children)) {
+      max = Math.max(max, 1 + condSubtreeGroupRelDepth(ch));
+    }
+  }
+  return max;
+}
+
+// Legality check shared by moveCondAt and the editor's move menu: source
+// exists (non-root), target parent exists, no cycle (the target parent must
+// not be the node itself or one of its descendants), depth cap respected.
+export function canMoveCondTo(root, fromPath, toParentPath) {
+  const fp = Array.isArray(fromPath) ? fromPath : [];
+  if (!fp.length) return false;
+  const node = condAtPath(root, fp);
+  if (!node || typeof node !== "object") return false;
+  const fromParent = condParentAt(root, fp);
+  if (!fromParent || !Array.isArray(fromParent.children)) return false;
+  const T = Array.isArray(toParentPath) ? toParentPath : [];
+  // Cycle guard: T must not be fp itself or a path inside the dragged subtree.
+  if (T.length >= fp.length && fp.every((x, i) => x === T[i])) return false;
+  const toParent = T.length ? condAtPath(root, T) : root;
+  if (!toParent || !Array.isArray(toParent.children)) return false;
+  // Depth cap: groups live at path length <= 7 (validateCond errors at d >= 8).
+  if (Array.isArray(node.children)) {
+    if (T.length + 1 + condSubtreeGroupRelDepth(node) > 7) return false;
+  }
+  return true;
+}
+
+// Move the condition node at fromPath so it becomes the child at toIndex of
+// the group at toParentPath ([] = root). Same-parent reorders follow the
+// moveItem convention (to = the index of the row being dropped on); drops
+// on a group row pass its children length (append). Mutates in place like
+// the other cond helpers; returns true when the tree changed.
+export function moveCondAt(root, fromPath, toParentPath, toIndex) {
+  const fp = Array.isArray(fromPath) ? fromPath : [];
+  if (!canMoveCondTo(root, fp, toParentPath)) return false;
+  const node = condAtPath(root, fp);
+  const fromParent = condParentAt(root, fp);
+  const fromIdx = fp[fp.length - 1];
+  const T = Array.isArray(toParentPath) ? toParentPath : [];
+  const toParent = T.length ? condAtPath(root, T) : root;
+  const toIdx = Number(toIndex);
+  if (toParent === fromParent) {
+    if (!Number.isInteger(toIdx) || toIdx < 0 || toIdx >= toParent.children.length) return false;
+    if (toIdx === fromIdx) return false;
+    toParent.children = moveItem(toParent.children, fromIdx, toIdx);
+    return true;
+  }
+  const clamped = Number.isInteger(toIdx) ? Math.max(0, Math.min(toIdx, toParent.children.length)) : toParent.children.length;
+  removeCondAt(root, fp);
+  toParent.children.splice(clamped, 0, node);
+  return true;
+}
+
 export function ruleToSave(rule) {
   const r = rule && typeof rule === "object" ? rule : {};
   const payload = {
