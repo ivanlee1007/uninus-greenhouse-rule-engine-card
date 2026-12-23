@@ -65,7 +65,7 @@ import {
   thresholdSelectOptions,
   thresholdToSave,
   validateStagedDetailed, summarizeValidation,
-  condAtPath, condParentAt, insertCondAt, removeCondAt,
+  condAtPath, condParentAt, insertCondAt, removeCondAt, effectiveAutoSaveDelay,
   entityCandidates, SENSOR_PICKER_DOMAINS, ACT_PICKER_DOMAINS,
   entDetailParts, entStateTone,
   epDomainLabel, epDomainIcon, epStateChip, epPushRecent, epSectionize,
@@ -85,6 +85,10 @@ const ENT_DETAIL_KEY = "uninus-ec-entdetail";
 // auto-save; a validation failure holds it and says why (no tab jumping).
 const AUTO_SAVE_KEY = "uninus-ec-autosave";
 const AUTO_SAVE_DELAY_MS = 3000;
+// v0.16.1: while the rule editor is open the delay stretches to 30 s and
+// every edit re-arms it (user ask: mid-edit validation holds kept
+// interrupting typing); closing the editor restores the base delay.
+const AUTO_SAVE_DELAY_EDIT_MS = 30000;
 // Group collapse (v0.15.0): per-group fold state for the 規則鏈 tab —
 // personal preference, localStorage by group id (unsaved groups fall back
 // to a session-scoped _seq key that is never persisted).
@@ -542,10 +546,13 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     ) {
       return;
     }
+    // v0.16.1: editor open → ≥30 s grace (re-armed on every edit); closed →
+    // base delay (restored when the editor closes — see the row-open toggle).
+    const delay = effectiveAutoSaveDelay(this._openRule != null, AUTO_SAVE_DELAY_MS, AUTO_SAVE_DELAY_EDIT_MS);
     this._autoSaveTimer = setTimeout(() => {
       this._autoSaveTimer = null;
       this._autoSaveTick();
-    }, AUTO_SAVE_DELAY_MS);
+    }, delay);
   }
 
   async _autoSaveTick() {
@@ -998,7 +1005,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       `<span class="chip ${this._actuation ? "on" : "ok"}">D5：${this._actuation ? "驅動中" : "純判斷"}</span>`,
       `<label class="ck" title="在 entity 名稱旁顯示 entity_id 附註（個人偏好，存於本瀏覽器）"><input type="checkbox" data-act="ent-detail-id"${this._entOpts && this._entOpts.id ? " checked" : ""}>ID 附註</label>`,
       `<label class="ck" title="在 entity 名稱旁顯示即時狀態徽章（個人偏好，存於本瀏覽器）"><input type="checkbox" data-act="ent-detail-state"${this._entOpts && this._entOpts.state ? " checked" : ""}>狀態徽章</label>`,
-      `<label class="ck" title="自動儲存：編輯後靜置 3 秒自動儲存；驗證錯誤時暫緩並顯示原因（個人偏好，存於本瀏覽器）"><input type="checkbox" data-act="autosave-toggle"${this._autoSaveEnabled() ? " checked" : ""}>自動儲存</label>`,
+      `<label class="ck" title="自動儲存：編輯後靜置 3 秒自動儲存；規則編輯器開啟時延長為 30 秒、每次編輯重新計時；驗證錯誤時暫緩並顯示原因（個人偏好，存於本瀏覽器）"><input type="checkbox" data-act="autosave-toggle"${this._autoSaveEnabled() ? " checked" : ""}>自動儲存</label>`,
       `<span style="flex:1"></span>`,
       `<button data-act="toggle-d5" class="${this._actuation ? "warn" : "sec"}">${this._actuation ? "關閉驅動" : "開啟驅動"}</button>`,
       `<button data-act="reload" class="btn sec">重新載入</button>`,
@@ -2778,7 +2785,11 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         case "row-open":
           node.addEventListener("click", () => {
             const r = R(node);
+            const wasOpen = this._openRule === r._seq;
             this._openRule = this._openRule === r._seq ? null : r._seq;
+            // v0.16.1: closing the editor restores the base auto-save delay —
+            // re-arm any pending save with it (this toggle doesn't _markDirty).
+            if (wasOpen && this._openRule == null) this._scheduleAutoSave();
             this._render();
           });
           break;

@@ -18,7 +18,7 @@ import {
   templateSkeleton, templateToGroup, groupsReferencingSensor,
   parseDataLines, formatDataLines, parseClaimConflict, resetActionDataForKind,
   ruleToJsonText, ruleFromJson,
-  condAtPath, condParentAt, insertCondAt, removeCondAt,
+  condAtPath, condParentAt, insertCondAt, removeCondAt, effectiveAutoSaveDelay,
 } from "../src/engine-model.js";
 
 test("config: normalize + stub", () => {
@@ -1235,4 +1235,11 @@ test("validateStagedDetailed: nested condition errors carry ciPath", () => {
   const grp = errs2.find((e) => e.field === "conditions");
   assert.ok(grp, "空群組应报错");
   assert.deepEqual(grp.ciPath, [1]);
+});
+test("effectiveAutoSaveDelay: >=30s grace while the editor is open, base otherwise (v0.16.1)", () => {
+  assert.equal(effectiveAutoSaveDelay(false, 3000, 30000), 3000);
+  assert.equal(effectiveAutoSaveDelay(true, 3000, 30000), 30000);
+  assert.equal(effectiveAutoSaveDelay(true, 45000, 30000), 45000);
+  assert.equal(effectiveAutoSaveDelay(false, 0, 30000), 0);
+  assert.equal(effectiveAutoSaveDelay(true, 30000, 30000), 30000);
 });

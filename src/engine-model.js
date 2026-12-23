@@ -1593,3 +1593,14 @@ export function parseGroupInUseConflict(message) {
   });
   return { groupId: m[1], refs, raw: text };
 }
+
+// v0.16.1: effective auto-save delay (pure, for tests + the card). While the
+// rule editor is open, staged edits get a grace period (at least editMs —
+// 30 s by convention) and every edit re-arms the timer, so a mid-edit
+// validation hold can't interrupt typing; closing the editor restores the
+// base delay.
+export function effectiveAutoSaveDelay(editorOpen, baseMs, editMs) {
+  const b = Number(baseMs) || 0;
+  const e = Number(editMs) || 0;
+  return editorOpen ? Math.max(b, e) : b;
+}
