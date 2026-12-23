@@ -1058,6 +1058,20 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._clearCondDropMarks();
     this._el.querySelectorAll(".dragging").forEach((n) => n.classList.remove("dragging"));
   }
+  // v0.17.2: a row drag must never hijack a gesture that STARTS inside a form
+  // control — user report: trying to select 下雨中 in a condition value field
+  // dragged the whole row instead (v0.17.0 made rows draggable). Rule: mousedown
+  // inside input/select/textarea/button/label disarms the row for that press;
+  // row background / grip / summary text stay draggable. Re-evaluated on every
+  // mousedown, so no reset-on-dragend is needed.
+  _armRowDrag(node) {
+    node.addEventListener("mousedown", (ev) => {
+      const tgt = ev.target;
+      const inField = !!(tgt && tgt.closest && tgt.closest("input,select,textarea,button,label"));
+      node.draggable = !inField;
+    });
+  }
+
   _onCondDragStart(node, gi, ri, ev) {
     const t = ev.target;
     // Never start a row drag from an interactive control — selects/inputs/
@@ -3017,6 +3031,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           node.addEventListener("dragleave", () => { this._dragOver = null; });
           node.addEventListener("drop", (ev) => this._onDrop(gi, i, ev));
           node.addEventListener("dragend", () => this._resetDrag());
+          this._armRowDrag(node); // v0.17.2
           break;
         }
         case "rule-drop": {
@@ -3511,6 +3526,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       node.addEventListener("dragover", (ev) => this._onCondDragOver(node, gi, ri, ev));
       node.addEventListener("drop", (ev) => this._onCondDropRow(node, gi, ri, ev));
       node.addEventListener("dragend", () => this._resetCondDrag());
+      this._armRowDrag(node); // v0.17.2
     });
     this._el.querySelectorAll("[data-condroot]").forEach((node) => {
       const gi = Number(node.getAttribute("data-gi"));
