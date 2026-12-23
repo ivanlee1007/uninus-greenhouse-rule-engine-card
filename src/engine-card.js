@@ -668,6 +668,12 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       // flip the save indicator in place and re-sync ids quietly (no dom
       // rebuild). The ● disappearing from the button is the feedback.
       this._dirty = false;
+      // v0.16.2: a successful auto-save must not leave a stale banner
+      // (「自動儲存暫緩」or an error) on screen — the silent path does no
+      // full render, so drop the notice node directly (same spirit as the ● flip).
+      this._notice = "";
+      const nb = this._el.querySelector("div.notice");
+      if (nb) nb.remove();
       this._updateSaveIndicator();
       this._resyncQuiet();
       return;
@@ -1014,7 +1020,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     );
     if (this._notice) {
       const okNotice = /^(已儲存|自動儲存|備份設定已儲存|已立即備份|已還原|已匯出|已匯入|收編門檻已更新|共用需求 .* 已(武裝|解除武裝))/;
-      parts.push(`<div class="${okNotice.test(this._notice) ? "ok" : "err"}">${esc(this._notice)}</div>`);
+      parts.push(`<div class="notice ${okNotice.test(this._notice) ? "ok" : "err"}">${esc(this._notice)}</div>`);
     }
     parts.push(this._renderValidationSummary());
     parts.push(this._renderStorageAlert());
