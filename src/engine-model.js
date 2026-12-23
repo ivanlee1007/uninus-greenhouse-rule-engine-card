@@ -1618,6 +1618,47 @@ export function entityGroupUsage(entityGroups, groups) {
   return usage;
 }
 
+/** v0.18.1: condition-tree walker — collects every threshold reference in a
+ *  rule's conditions (compare target, band low/high; nested groups recurse). */
+function forEachCondThresholdRef(node, fn) {
+  if (!node || typeof node !== "object") return;
+  if (Array.isArray(node.children)) {
+    for (const ch of node.children) forEachCondThresholdRef(ch, fn);
+    return;
+  }
+  const t = node.target;
+  if (t && t.source === "threshold" && String(t.threshold_id || "").trim()) {
+    fn(String(t.threshold_id).trim(), "條件");
+  }
+  for (const [key, label] of [["low", "低界"], ["high", "高界"]]) {
+    const x = node[key];
+    if (x && x.source === "threshold" && String(x.threshold_id || "").trim()) {
+      fn(String(x.threshold_id).trim(), label);
+    }
+  }
+}
+
+/** v0.18.1: threshold_id → [{groupName, ruleName, field}] — mirror of
+ *  entityGroupUsage; the 門檻值 tab uses it to refuse deleting a threshold
+ *  that rules still reference (user request: referenced = not deletable). */
+export function thresholdUsage(thresholds, groups) {
+  const usage = {};
+  for (const t of thresholds || []) {
+    const id = String((t && t.id) || "").trim();
+    if (id) usage[id] = [];
+  }
+  for (const g of groups || []) {
+    for (const r of g.rules || []) {
+      forEachCondThresholdRef(r.conditions, (tid, field) => {
+        if (usage[tid]) {
+          usage[tid].push({ groupName: g.name || g.id || "", ruleName: r.name || r.id || "", field });
+        }
+      });
+    }
+  }
+  return usage;
+}
+
 /** Overview query extension: sensor ∈ some group's members AND a rule action
  *  drives that group → "經群組" references (the ★1 naming in the UI). */
 export function sensorViaGroupRefs(entityGroups, groups, sensorId) {

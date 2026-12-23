@@ -15,7 +15,7 @@ import {
   epDomainLabel, epDomainIcon, epStateChip, epPushRecent, epSectionize,
   fmtHit, fmtActionStatus, isCutoffRecord, fmtCutoff, fmtSnapshot,
   fmtDemand, demandMemberText,
-  templateSkeleton, templateToGroup, groupsReferencingSensor,
+  templateSkeleton, templateToGroup, groupsReferencingSensor, thresholdUsage,
   parseDataLines, formatDataLines, parseClaimConflict, resetActionDataForKind,
   ruleToJsonText, ruleFromJson,
   condAtPath, condParentAt, insertCondAt, removeCondAt, effectiveAutoSaveDelay,
@@ -308,6 +308,26 @@ test("group lock (v0.18.0): defaults off, round-trips through save/ws shapes", (
   assert.equal(saved.locked, true);
   const again = groupFromWs(saved);
   assert.equal(again.locked, true);
+});
+
+test("thresholdUsage (v0.18.1): nested/band references, unreferenced = empty", () => {
+  const ths = [{id: "t1", name: "A"}, {id: "t2", name: "B"}, {id: "t3", name: "C"}];
+  const groups = [{id: "g1", name: "群一", rules: [
+    {id: "r1", name: "規則一", conditions: {logic: "all", children: [
+      {kind: "compare", sensor: "s", op: "gt", target: {source: "threshold", threshold_id: "t1"}},
+      {kind: "band", sensor: "s", zone: "in",
+       low: {source: "threshold", threshold_id: "t2"},
+       high: {source: "threshold", threshold_id: "t2"}},
+      {logic: "any", children: [{kind: "compare", sensor: "s", op: "lt", target: {source: "threshold", threshold_id: "t1"}}]},
+    ]}},
+    {id: "r2", name: "規則二", conditions: {logic: "all", children: [{kind: "state", sensor: "s", op: "eq", value: "x"}]}},
+  ]}];
+  const usage = thresholdUsage(ths, groups);
+  assert.equal(usage.t1.length, 2);
+  assert.equal(usage.t2.length, 2);
+  assert.deepEqual(usage.t3, []);
+  assert.equal(usage.t1[0].groupName, "群一");
+  assert.equal(usage.t2[1].field, "高界");
 });
 
 test("validateStaged: clean staged → no errors", () => {

@@ -70,7 +70,7 @@ import {
   entityCandidates, SENSOR_PICKER_DOMAINS, ACT_PICKER_DOMAINS,
   entDetailParts, entStateTone,
   epDomainLabel, epDomainIcon, epStateChip, epPushRecent, epSectionize,
-  entityGroupToSave, entityGroupUsage, groupEmptyWarnings,
+  entityGroupToSave, entityGroupUsage, groupEmptyWarnings, thresholdUsage,
   normalizeEntityGroup, newEntityGroupId, parseGroupInUseConflict,
   sensorViaGroupRefs, duplicateRule, ruleIdentity,
 } from "./engine-model.js";
@@ -3408,6 +3408,18 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
             // indexes on the row are positions in the FILTERED (non-adopted)
             // list — map back to the staged array.
             const t = this._staged.thresholds.filter((x) => !x.adopted)[Number(node.getAttribute("data-i"))];
+            if (!t) return;
+            // v0.18.1: a threshold referenced by any rule condition cannot be
+            // deleted (mirror of the eg-del guard) — deleting it would leave
+            // dangling threshold_id references behind.
+            const usage = thresholdUsage(this._staged.thresholds, this._staged.groups);
+            const refs = usage[t.id] || [];
+            if (refs.length) {
+              const rules = [...new Set(refs.map((x) => `${x.groupName}／${x.ruleName}`))];
+              this._notice = `「${t.name || t.id}」仍被 ${rules.length} 條規則引用：${rules.join("、")}——請先移除引用。`;
+              this._render();
+              return;
+            }
             this._staged.thresholds = this._staged.thresholds.filter((x) => x !== t);
             this._markDirty();
           });
