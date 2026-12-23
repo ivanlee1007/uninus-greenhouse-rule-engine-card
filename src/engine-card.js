@@ -136,7 +136,7 @@ const STYLES = `
   .rc input.num { width: 78px; }
   .rc input.txt { width: 150px; }
   .rc .sec { border: 1px solid var(--divider-color, #4a505c); border-radius: 8px; margin-bottom: 10px; }
-  .rc .sec > h3 { margin: 0; padding: 8px 10px; font-size: 14px; border-bottom: 1px solid var(--divider-color, #4a505c); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; position: sticky; top: 0; z-index: 6; background: var(--card-background-color, #1c222b); }
+  .rc .sec > h3 { margin: 0; padding: 8px 10px; font-size: 14px; border-bottom: 1px solid var(--divider-color, #4a505c); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; position: sticky; top: 0; z-index: 6; background: var(--card-background-color, #1c222b); /* v0.16.3: the sticky opaque h3 background used to cover the .sec's 8px rounded top corners — round the h3 itself (inner radius = 8px outer − 1px border) to bring them back */ border-radius: 7px 7px 0 0; }
   .rc .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 7px 10px; border-bottom: 1px solid var(--divider-color, #2c313a); }
   .rc .row:last-child { border-bottom: 0; }
   .rc .row.drag { cursor: grab; }
