@@ -362,16 +362,34 @@ export function actionToSave(a) {
   } else if (action.kind === "fire_event") {
     payload.event_type = action.event_type || "";
     payload.data = dataToSave(action.data);
-  } else if (
-    action.data && typeof action.data === "object" &&
-    Object.keys(action.data).length > 0
-  ) {
-    payload.data = dataToSave(action.data);
   }
+  // v0.15.2: kinds that don't use data never emit a `data` key — stale
+  // fields left by a previous kind (e.g. position=50 after switching from
+  // cover_set_position) can no longer leak into the saved payload; the
+  // engine defaults a missing data to {}.
   const delay = Number(action.delay_after) || 0;
   if (delay > 0) payload.delay_after = delay;
   if (action.on_failure === "continue") payload.on_failure = "continue";
   return payload;
+}
+
+// v0.15.2: changing an action's kind resets its data. Each kind renders
+// only its own inputs, so fields left by the previous kind are invisible
+// in the form yet used to persist into the saved payload (position=50
+// residue on cover_open after switching from cover_set_position). Only
+// cover_set_position keeps a numeric position across the switch; every
+// other kind starts clean.
+export function resetActionDataForKind(action, kind) {
+  if (!action || typeof action !== "object") return action;
+  action.kind = kind;
+  if (kind === "cover_set_position") {
+    const p = action.data && typeof action.data.position === "number"
+      ? action.data.position : undefined;
+    action.data = p === undefined ? {} : {position: p};
+  } else {
+    action.data = {};
+  }
+  return action;
 }
 
 /** Editor row → WS save payload (rule). New rules omit id (server assigns). */

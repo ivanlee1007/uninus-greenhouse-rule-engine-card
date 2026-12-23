@@ -16,7 +16,7 @@ import {
   fmtHit, fmtActionStatus, isCutoffRecord, fmtCutoff, fmtSnapshot,
   fmtDemand, demandMemberText,
   templateSkeleton, templateToGroup, groupsReferencingSensor,
-  parseDataLines, formatDataLines, parseClaimConflict,
+  parseDataLines, formatDataLines, parseClaimConflict, resetActionDataForKind,
   ruleToJsonText, ruleFromJson,
 } from "../src/engine-model.js";
 
@@ -1115,4 +1115,38 @@ test("nested groups: validate rejects broken shapes with a path", () => {
   // the old broken path must never resurface: a group child is not a compare leaf
   const grp = ruleFromWs(WIND_WS).conditions.children[2];
   assert.equal(grp.kind, undefined);
-});
+});
+
+test("v0.15.2: kind switch resets data; save never leaks stale fields", () => {
+  // save path: data-less kinds emit no data key even if the model carries
+  // stale fields (the cover_open position=50 residue bug)
+  assert.equal("data" in actionToSave(
+    {kind: "cover_open", target: "cover.x", data: {position: 50}}), false);
+  assert.equal("data" in actionToSave(
+    {kind: "cover_close", target: "cover.x", data: {position: 50}}), false);
+  assert.equal("data" in actionToSave(
+    {kind: "device_turn_off", target: "switch.x", data: {foo: 1}}), false);
+  // data-using kinds keep their payloads unchanged
+  assert.deepEqual(
+    actionToSave({kind: "cover_set_position", target: "cover.x", data: {position: 42}}).data,
+    {position: 42});
+  assert.deepEqual(
+    actionToSave({kind: "service_call", service: "n.p", data: {message: "hi"}}).data,
+    {message: "hi"});
+  // kind-change normalization
+  const a = {kind: "cover_set_position", data: {position: 50}};
+  resetActionDataForKind(a, "cover_open");
+  assert.deepEqual(a, {kind: "cover_open", data: {}});
+  const b = {kind: "service_call", service: "x.y", data: {message: "m"}};
+  resetActionDataForKind(b, "fire_event");
+  assert.deepEqual(b.data, {}); // semantic reset — no silent carry-over
+  const c = {kind: "cover_open", data: {}};
+  resetActionDataForKind(c, "cover_set_position");
+  assert.deepEqual(c.data, {}); // no prior position -> input shows blank
+  const d = {kind: "fire_event", data: {v: 1}};
+  resetActionDataForKind(d, "cover_set_position");
+  assert.deepEqual(d.data, {}); // non-numeric position is dropped
+  const e = {kind: "service_call", data: {position: 30}};
+  resetActionDataForKind(e, "cover_set_position");
+  assert.deepEqual(e.data, {position: 30}); // numeric position survives
+});

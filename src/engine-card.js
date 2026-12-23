@@ -54,6 +54,7 @@ import {
   normalizeCardConfig,
   parseClaimConflict,
   parseDataLines,
+  resetActionDataForKind,
   ruleFromJson,
   ruleFromWs,
   ruleToJsonText,
@@ -2978,7 +2979,12 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         case "a-kind":
           node.addEventListener("change", () => {
             const r = R(node);
-            r.actions[Number(node.getAttribute("data-j"))].kind = node.value;
+            // v0.15.2: reset the action's data on kind switch — fields left
+            // by the previous kind are invisible in the form but used to
+            // persist into the saved payload (position=50 residue on
+            // cover_open). Only the new kind's own fields survive.
+            resetActionDataForKind(
+              r.actions[Number(node.getAttribute("data-j"))], node.value);
             this._markDirty();
           });
           break;
