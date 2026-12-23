@@ -41,6 +41,7 @@ import {
   emptyThreshold,
   fmtActionStatus,
   fmtCutoff,
+  fmtDate,
   fmtHit,
   fmtSnapshot,
   formatDataLines,
@@ -2022,7 +2023,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       <span class="count">${list.length} / ${all.length} 筆</span>
       <button data-act="rec-refresh" class="btn sec">重新整理</button>
     </div>`;
-    html += `<table class="ft"><thead><tr><th>#</th><th>時間</th><th>群組／規則</th><th>研判</th><th>條件快照</th><th>動作（派工結果）</th></tr></thead><tbody>`;
+    html += `<table class="ft"><thead><tr><th>#</th><th>日期</th><th>時間</th><th>群組／規則</th><th>研判</th><th>條件快照</th><th>動作（派工結果）</th></tr></thead><tbody>`;
     list.forEach((r, i) => {
       const conds = (r.conditions || []).map((c) => `<div class="kv">${esc(fmtSnapshot(c, this._thrNames()))}</div>`).join("");
       const isCut = isCutoffRecord(r);
@@ -2041,6 +2042,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           : `<span class="audit">—</span>`;
       html += `<tr class="${isCut ? "tr-cut" : ""}">
         <td class="audit">${i + 1}</td>
+        <td class="audit" title="${esc(fmtDate(r.ts, true))}">${fmtDate(r.ts)}</td>
         <td class="audit">${this._fmtClock(r.ts)}${r.repeat_count > 1 ? ` <span class="badge lane-c" title="相同內容連續出現 ${r.repeat_count} 次（已聚合為一筆）">×${r.repeat_count}</span>` : ""}</td>
         <td class="nm">${esc(r.group || "")}／${esc(r.rule || r.rule_id)}</td>
         <td>${badge} ${lane}</td>
@@ -2049,7 +2051,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       </tr>`;
     });
     if (!list.length) {
-      html += `<tr><td colspan="6" class="muted" style="padding:10px">尚無紀錄——命中（含 cooldown 抑制與截止）會進入環形緩衝。</td></tr>`;
+      html += `<tr><td colspan="7" class="muted" style="padding:10px">尚無紀錄——命中（含 cooldown 抑制與截止）會進入環形緩衝。</td></tr>`;
     }
     html += `</tbody></table>`;
     return html;

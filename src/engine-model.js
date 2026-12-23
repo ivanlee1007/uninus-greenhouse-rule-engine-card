@@ -1242,6 +1242,20 @@ export function isCutoffRecord(rec) {
 }
 
 /** zh-Hant summary of a cutoff record's verdict. */
+/** v0.18.2: date part of an epoch-seconds timestamp — the records tab's
+ *  日期 column. Compact = MM-DD (the column); full = YYYY-MM-DD 星期X
+ *  (the hover tooltip). Local timezone, same as the 時間 column. */
+export function fmtDate(ts, full = false) {
+  if (!ts) return "—";
+  const d = new Date(ts * 1000);
+  const p = (n) => String(n).padStart(2, "0");
+  if (full) {
+    const wd = ["日", "一", "二", "三", "四", "五", "六"][d.getDay()];
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} 星期${wd}`;
+  }
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
 export function fmtCutoff(cutoff) {
   const elapsed = Math.round(Number(cutoff.elapsed) || 0);
   const limit = Math.round(Number(cutoff.limit) || 0);

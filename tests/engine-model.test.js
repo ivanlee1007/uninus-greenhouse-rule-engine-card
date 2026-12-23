@@ -13,7 +13,7 @@ import {
   validateStagedDetailed, summarizeValidation, entityCandidates,
   entDetailParts, entStateTone,
   epDomainLabel, epDomainIcon, epStateChip, epPushRecent, epSectionize,
-  fmtHit, fmtActionStatus, isCutoffRecord, fmtCutoff, fmtSnapshot,
+  fmtHit, fmtActionStatus, isCutoffRecord, fmtCutoff, fmtDate, fmtSnapshot,
   fmtDemand, demandMemberText,
   templateSkeleton, templateToGroup, groupsReferencingSensor, thresholdUsage,
   parseDataLines, formatDataLines, parseClaimConflict, resetActionDataForKind,
@@ -308,6 +308,15 @@ test("group lock (v0.18.0): defaults off, round-trips through save/ws shapes", (
   assert.equal(saved.locked, true);
   const again = groupFromWs(saved);
   assert.equal(again.locked, true);
+});
+
+test("fmtDate (v0.18.2): compact + full forms, empty → dash", () => {
+  const d = new Date(2026, 11, 24, 13, 45, 30); // local-time construction: TZ-independent
+  const ts = d.getTime() / 1000;
+  assert.equal(fmtDate(ts), "12-24");
+  assert.equal(fmtDate(ts, true), "2026-12-24 星期四");
+  assert.equal(fmtDate(0), "—");
+  assert.equal(fmtDate(null), "—");
 });
 
 test("thresholdUsage (v0.18.1): nested/band references, unreferenced = empty", () => {
