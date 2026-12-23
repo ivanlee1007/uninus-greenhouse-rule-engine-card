@@ -393,6 +393,43 @@ export function resetActionDataForKind(action, kind) {
 }
 
 /** Editor row → WS save payload (rule). New rules omit id (server assigns). */
+// v0.16.0: path-addressed condition-tree helpers. A path is an array of
+// child indices from the rule's root condition group ([] = root). The form
+// editor addresses nested leaves/groups by path so nested groups are fully
+// form-editable (no more JSON-only dead end). Mutations are in place — the
+// card mutates staged rules everywhere; callers re-render after.
+export function condAtPath(root, path) {
+  let node = root;
+  for (const idx of path || []) {
+    if (!node || !Array.isArray(node.children)) return null;
+    node = node.children[idx];
+  }
+  return node && typeof node === "object" ? node : null;
+}
+
+export function condParentAt(root, path) {
+  const p = Array.isArray(path) ? path : [];
+  return p.length ? condAtPath(root, p.slice(0, -1)) : root;
+}
+
+export function insertCondAt(root, path, node) {
+  const g = (path && path.length) ? condAtPath(root, path) : root;
+  if (!g || !Array.isArray(g.children)) return false;
+  g.children.push(node);
+  return true;
+}
+
+export function removeCondAt(root, path) {
+  const p = Array.isArray(path) ? path : [];
+  if (!p.length) return false;
+  const parent = condParentAt(root, p);
+  const idx = p[p.length - 1];
+  if (!parent || !Array.isArray(parent.children)) return false;
+  if (!(idx >= 0 && idx < parent.children.length)) return false;
+  parent.children.splice(idx, 1);
+  return true;
+}
+
 export function ruleToSave(rule) {
   const r = rule && typeof rule === "object" ? rule : {};
   const payload = {
@@ -716,8 +753,11 @@ function validateCond(c, tag, errors, loc, depth) {
       errors.push({ ...loc, field: "conditions", text: `${tag}：群組至少需要一個條件` });
       return;
     }
+    // v0.16.0: errors carry the full child-index path (ciPath) so the form
+    // editor can badge the exact nested leaf/group, not just the top level.
     c.children.forEach((ch, ci) =>
-      validateCond(ch, `${tag} › 群組內 #${ci + 1}`, errors, loc, d + 1));
+      validateCond(ch, `${tag} › 群組內 #${ci + 1}`, errors,
+        { ...loc, ciPath: [...(loc.ciPath || []), ci] }, d + 1));
     return;
   }
   if (!String((c || {}).sensor || "").trim()) {
@@ -744,7 +784,7 @@ function validateCond(c, tag, errors, loc, depth) {
 function validateNode(node, tag, errors, loc) {
   const children = (node && node.children) || [];
   if (!children.length) errors.push({ ...loc, field: "conditions", text: `${tag}：至少需要一個條件` });
-  children.forEach((c, ci) => validateCond(c, `${tag} 條件 #${ci + 1}`, errors, { ...loc, ci }));
+  children.forEach((c, ci) => validateCond(c, `${tag} 條件 #${ci + 1}`, errors, { ...loc, ci, ciPath: [ci] }));
 }
 
 function validateAction(a, tag, errors, loc, egIds) {

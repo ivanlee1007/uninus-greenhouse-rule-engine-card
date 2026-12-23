@@ -65,6 +65,7 @@ import {
   thresholdSelectOptions,
   thresholdToSave,
   validateStagedDetailed, summarizeValidation,
+  condAtPath, condParentAt, insertCondAt, removeCondAt,
   entityCandidates, SENSOR_PICKER_DOMAINS, ACT_PICKER_DOMAINS,
   entDetailParts, entStateTone,
   epDomainLabel, epDomainIcon, epStateChip, epPushRecent, epSectionize,
@@ -301,6 +302,18 @@ const TABS = [
   ["data", "資料"],
   ["about", "說明"],
 ];
+
+// v0.16.0: condition-tree path helpers for the form editor. A path is the
+// dot-joined child-index chain from the rule's root condition group
+// ("1.0" = children[1].children[0]); null/"" = root.
+function _parsePath(s) {
+  if (s == null || s === "") return [];
+  return String(s).split(".").map(Number).filter((x) => Number.isFinite(x) && x >= 0);
+}
+function _pathsEq(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b)) return false;
+  return a.length === b.length && a.every((x, i) => x === b[i]);
+}
 
 export class UninusGreenhouseRuleEngineCard extends HTMLElement {
   constructor() {
@@ -1493,6 +1506,57 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     return html;
   }
 
+  // v0.16.0: recursive condition-node renderer — nested groups are fully
+  // form-editable (leaf rows + per-group logic toggle + ＋條件/＋群組/刪除群組).
+  // path = child-index array; every field carries data-path so handlers
+  // resolve the exact node (flat action fields keep data-j, unchanged).
+  _renderCondNode(c, gi, ri, path, thOpts) {
+    const pStr = path.join(".");
+    if (Array.isArray(c.children)) {
+      const errs = this._errsAt((e) => e.gi === gi && e.ri === ri && _pathsEq(e.ciPath, path));
+      const indent = path.length * 16;
+      let html = `<div class="row${errs ? " invalid" : ""}" style="margin-left:${indent}px;border-left:2px solid var(--divider-color);padding-left:10px">
+        <span class="muted">群組</span>
+        <select data-act="c-logic" data-path="${pStr}" data-gi="${gi}" data-i="${ri}" title="群組邏輯：全部＝AND・任一＝OR">
+          <option value="all"${c.logic !== "any" ? " selected" : ""}>${esc(LOGIC_LABELS.all)}</option>
+          <option value="any"${c.logic === "any" ? " selected" : ""}>${esc(LOGIC_LABELS.any)}</option>
+        </select>
+        <span class="audit">${(c.children || []).length} 條件</span>
+        ${this._errHint(errs)}
+        <span style="flex:1"></span>
+        <button data-act="c-add" data-kind="compare" data-path="${pStr}" data-gi="${gi}" data-i="${ri}" class="btn sec">＋比較</button>
+        <button data-act="c-add" data-kind="band" data-path="${pStr}" data-gi="${gi}" data-i="${ri}" class="btn sec">＋區間</button>
+        <button data-act="c-add" data-kind="state" data-path="${pStr}" data-gi="${gi}" data-i="${ri}" class="btn sec">＋狀態</button>
+        ${path.length < 8 ? `<button data-act="c-add-group" data-path="${pStr}" data-gi="${gi}" data-i="${ri}" class="btn sec" title="在此群組內再插入一個子群組">＋群組</button>` : ""}
+        <button data-act="c-del" data-path="${pStr}" data-gi="${gi}" data-i="${ri}" class="btn danger" title="刪除整個群組">刪除群組</button>
+      </div>`;
+      (c.children || []).forEach((ch, k) => {
+        html += this._renderCondNode(ch, gi, ri, path.concat(k), thOpts);
+      });
+      return html;
+    }
+    const errs = this._errsAt((e) => e.gi === gi && e.ri === ri && _pathsEq(e.ciPath, path));
+    const indent = (path.length - 1) * 16;
+    const addr = `data-path="${pStr}" data-gi="${gi}" data-i="${ri}"`;
+    let html = `<div class="row${errs ? " invalid" : ""}"${indent ? ` style="margin-left:${indent}px"` : ""}>
+      <select data-act="c-kind" ${addr}>${CONDITION_KINDS.map((k) => `<option value="${k}"${c.kind === k ? " selected" : ""}>${esc(CONDITION_LABELS[k] || k)}</option>`).join("")}</select>
+      <span class="muted">感測器</span>
+      ${this._entField("sensor", gi, ri, pStr, "", c.sensor, "點擊選擇感測器…")}`;
+    if (c.kind === "band") {
+      html += `<select data-act="c-zone" ${addr}>${BAND_ZONES.map((z) => `<option value="${z}"${c.zone === z ? " selected" : ""}>${esc(BAND_ZONE_LABELS[z] || z)}</option>`).join("")}</select>`;
+      html += this._targetEditor("low", c.low, gi, ri, pStr, thOpts);
+      html += this._targetEditor("high", c.high, gi, ri, pStr, thOpts);
+    } else if (c.kind === "state") {
+      html += `<select data-act="c-op" ${addr}>${STATE_OPS.map((o) => `<option value="${o}"${c.op === o ? " selected" : ""}>${o === "eq" ? "等於 =" : "不等於 ≠"}</option>`).join("")}</select>`;
+      html += `<input class="txt" data-act="c-val" ${addr} value="${esc(c.value)}" placeholder="狀態值（字串）">`;
+    } else {
+      html += `<select data-act="c-op" ${addr}>${OPS.map((o) => `<option value="${o}"${c.op === o ? " selected" : ""}>${esc(OP_LABELS[o])}</option>`).join("")}</select>`;
+      html += this._targetEditor("target", c.target, gi, ri, pStr, thOpts);
+    }
+    html += `<button data-act="c-del" ${addr} class="btn danger">刪除</button>${this._errHint(errs)}</div>`;
+    return html;
+  }
+
   _renderRuleEditor(g, gi, r, ri) {
     if (r._jsonMode) return this._renderRuleJsonEditor(g, gi, r, ri);
     const thOpts = thresholdSelectOptions(
@@ -1530,48 +1594,11 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       <button data-act="c-add" data-kind="compare" data-gi="${gi}" data-i="${ri}" class="btn sec">＋比較</button>
       <button data-act="c-add" data-kind="band" data-gi="${gi}" data-i="${ri}" class="btn sec">＋區間</button>
       <button data-act="c-add" data-kind="state" data-gi="${gi}" data-i="${ri}" class="btn sec">＋狀態</button>
+      <button data-act="c-add-group" data-gi="${gi}" data-i="${ri}" class="btn sec" title="插入一個群組（可含子條件；巢狀編輯）">＋群組</button>
     </div>`;
-    (node.children || []).forEach((c, j) => {
-      const condErrs = this._errsAt((e) => e.gi === gi && e.ri === ri && e.ci === j);
-      if (Array.isArray(c.children)) {
-        // v0.11.0: nested condition group — read-only in the form (logic
-        // toggle + whole-group delete); children are edited in JSON mode.
-        // The structure round-trips untouched through every save.
-        html += `<div class="row${condErrs ? " invalid" : ""}" style="margin-left:16px;border-left:2px solid var(--divider-color);padding-left:10px">
-          <span class="muted">巢狀群組</span>
-          <select data-act="c-glogic" data-gi="${gi}" data-i="${ri}" data-j="${j}">
-            <option value="all"${c.logic !== "any" ? " selected" : ""}>${esc(LOGIC_LABELS.all)}</option>
-            <option value="any"${c.logic === "any" ? " selected" : ""}>${esc(LOGIC_LABELS.any)}</option>
-          </select>
-          <span class="audit">${(c.children || []).length} 條件</span>
-          ${this._errHint(condErrs)}
-          <span style="flex:1"></span>
-          <button data-act="c-del" data-gi="${gi}" data-i="${ri}" data-j="${j}" class="btn danger" title="刪除整個巢狀群組">刪除群組</button>
-        </div>
-        <div class="row" style="margin-left:16px;padding-left:10px;border-left:2px solid var(--divider-color)">
-          <span class="muted" style="font-size:12px">${this._condJoin(c.children, c.logic)}</span>
-        </div>
-        <div class="row" style="margin-left:16px;padding-left:10px">
-          <span class="audit" style="font-size:12px">巢狀群組的條件於 JSON 模式編輯；表單模式完整保留其結構</span>
-        </div>`;
-        return;
-      }
-      html += `<div class="row${condErrs ? " invalid" : ""}">
-        <select data-act="c-kind" data-gi="${gi}" data-i="${ri}" data-j="${j}">${CONDITION_KINDS.map((k) => `<option value="${k}"${c.kind === k ? " selected" : ""}>${esc(CONDITION_LABELS[k] || k)}</option>`).join("")}</select>
-        <span class="muted">感測器</span>
-        ${this._entField("sensor", gi, ri, j, "", c.sensor, "點擊選擇感測器…")}`;
-      if (c.kind === "band") {
-        html += `<select data-act="c-zone" data-gi="${gi}" data-i="${ri}" data-j="${j}">${BAND_ZONES.map((z) => `<option value="${z}"${c.zone === z ? " selected" : ""}>${esc(BAND_ZONE_LABELS[z] || z)}</option>`).join("")}</select>`;
-        html += this._targetEditor("low", c.low, gi, ri, j, thOpts);
-        html += this._targetEditor("high", c.high, gi, ri, j, thOpts);
-      } else if (c.kind === "state") {
-        html += `<select data-act="c-op" data-gi="${gi}" data-i="${ri}" data-j="${j}">${STATE_OPS.map((o) => `<option value="${o}"${c.op === o ? " selected" : ""}>${o === "eq" ? "等於 =" : "不等於 ≠"}</option>`).join("")}</select>
-        <input class="txt" data-act="c-val" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(c.value)}" placeholder="狀態值（字串）">`;
-      } else {
-        html += `<select data-act="c-op" data-gi="${gi}" data-i="${ri}" data-j="${j}">${OPS.map((o) => `<option value="${o}"${c.op === o ? " selected" : ""}>${esc(OP_LABELS[o])}</option>`).join("")}</select>`;
-        html += this._targetEditor("target", c.target, gi, ri, j, thOpts);
-      }
-      html += `<button data-act="c-del" data-gi="${gi}" data-i="${ri}" data-j="${j}" class="btn danger">刪除</button>${this._errHint(condErrs)}</div>`;
+    // v0.16.0: recursive rendering — nested groups are fully form-editable.
+    (node.children || []).forEach((c, k) => {
+      html += this._renderCondNode(c, gi, ri, [k], thOpts);
     });
     // --- actions
     html += `<div class="row"><h4 style="margin:0">動作序列（依序執行）</h4><span style="flex:1"></span>
@@ -1620,21 +1647,22 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     return html;
   }
 
-  _targetEditor(key, t, gi, ri, j, thOpts) {
+  _targetEditor(key, t, gi, ri, addr, thOpts) {
     const tgt = t || { source: "threshold", threshold_id: "", entity: "", value: "" };
-    let html = `<select data-act="c-src" data-t="${key}" data-gi="${gi}" data-i="${ri}" data-j="${j}">
+    const addrAttr = typeof addr === "string" ? `data-path="${addr}"` : `data-j="${addr}"`;
+    let html = `<select data-act="c-src" data-t="${key}" data-gi="${gi}" data-i="${ri}" ${addrAttr}>
       <option value="threshold"${tgt.source === "threshold" ? " selected" : ""}>門檻值</option>
       <option value="entity"${tgt.source === "entity" ? " selected" : ""}>外部 entity</option>
       <option value="literal"${tgt.source === "literal" ? " selected" : ""}>固定值</option>
     </select>`;
     if (tgt.source === "threshold") {
-      html += `<select data-act="c-th" data-t="${key}" data-gi="${gi}" data-i="${ri}" data-j="${j}"><option value="">（選門檻值）</option>${thOpts
+      html += `<select data-act="c-th" data-t="${key}" data-gi="${gi}" data-i="${ri}" ${addrAttr}><option value="">（選門檻值）</option>${thOpts
         .map((o) => `<option value="${esc(o.value)}"${o.value === tgt.threshold_id ? " selected" : ""}>${esc(o.label)}</option>`)
         .join("")}</select>`;
     } else if (tgt.source === "entity") {
-      html += this._entField("ent", gi, ri, j, key, tgt.entity, "點擊選擇 entity…");
+      html += this._entField("ent", gi, ri, addr, key, tgt.entity, "點擊選擇 entity…");
     } else {
-      html += `<input class="txt" data-act="c-val" data-t="${key}" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(tgt.value)}" placeholder="值（數字或字串）">`;
+      html += `<input class="txt" data-act="c-val" data-t="${key}" data-gi="${gi}" data-i="${ri}" ${addrAttr} value="${esc(tgt.value)}" placeholder="值（數字或字串）">`;
     }
     return html;
   }
@@ -2245,8 +2273,13 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         }
         case "ep-open":
           node.addEventListener("click", () => {
-            const key = `${node.getAttribute("data-kind")}:${node.getAttribute("data-gi")}:${node.getAttribute("data-i")}:${node.getAttribute("data-j")}:${node.getAttribute("data-t") || ""}`;
-            if (this._picker && `${this._picker.kind}:${this._picker.gi}:${this._picker.ri}:${this._picker.j}:${this._picker.t || ""}` === key) {
+            // v0.16.0: addr = data-path (condition fields, string) or data-j
+            // (action fields, number) — the picker round-trips either.
+            const addr = node.getAttribute("data-path") != null
+              ? node.getAttribute("data-path")
+              : Number(node.getAttribute("data-j"));
+            const key = `${node.getAttribute("data-kind")}:${node.getAttribute("data-gi")}:${node.getAttribute("data-i")}:${addr}:${node.getAttribute("data-t") || ""}`;
+            if (this._picker && `${this._picker.kind}:${this._picker.gi}:${this._picker.ri}:${this._picker.addr}:${this._picker.t || ""}` === key) {
               this._closePicker();
               return;
             }
@@ -2254,7 +2287,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
               kind: node.getAttribute("data-kind"),
               gi: Number(node.getAttribute("data-gi")),
               ri: Number(node.getAttribute("data-i")),
-              j: Number(node.getAttribute("data-j")),
+              addr: addr,
               t: node.getAttribute("data-t") || "",
               ei: Number(node.getAttribute("data-ei") || -1),
               query: "", domain: "all", act: "",
@@ -2270,9 +2303,13 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         case "ep-clear":
           node.addEventListener("click", (ev) => {
             ev.stopPropagation();
+            // v0.16.0: addr = data-path (condition) or data-j (action).
             this._stageEnt(node.getAttribute("data-kind"),
               Number(node.getAttribute("data-gi")), Number(node.getAttribute("data-i")),
-              Number(node.getAttribute("data-j")), node.getAttribute("data-t") || "", "");
+              node.getAttribute("data-path") != null
+                ? node.getAttribute("data-path")
+                : Number(node.getAttribute("data-j")),
+              node.getAttribute("data-t") || "", "");
             this._manualEnt = null;
             this._markDirty();
           });
@@ -2281,18 +2318,21 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           const kind = node.getAttribute("data-kind");
           const gi = Number(node.getAttribute("data-gi"));
           const ri = Number(node.getAttribute("data-i"));
-          const j = Number(node.getAttribute("data-j"));
+          // v0.16.0: addr = data-path (condition) or data-j (action).
+          const addr = node.getAttribute("data-path") != null
+            ? node.getAttribute("data-path")
+            : Number(node.getAttribute("data-j"));
           const t = node.getAttribute("data-t") || "";
-          const key = `${kind}:${gi}:${ri}:${j}:${t}`;
+          const key = `${kind}:${gi}:${ri}:${addr}:${t}`;
           node.addEventListener("input", () => {
-            this._stageEnt(kind, gi, ri, j, t, node.value.trim());
+            this._stageEnt(kind, gi, ri, addr, t, node.value.trim());
             noRerenderInput();
           });
           node.addEventListener("keydown", (ev) => {
             if (ev.key === "Enter") { ev.preventDefault(); this._manualEnt = null; this._markDirty(); }
             else if (ev.key === "Escape") {
               ev.preventDefault();
-              this._stageEnt(kind, gi, ri, j, t, this._manualPrev);
+              this._stageEnt(kind, gi, ri, addr, t, this._manualPrev);
               this._manualEnt = null;
               this._render();
             }
@@ -2898,31 +2938,45 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           node.addEventListener("change", () => { R(node).source_loss = node.value; this._markDirty(); });
           break;
         case "c-logic":
-          node.addEventListener("change", () => {
-            const r = R(node);
-            r.conditions.logic = node.value;
-            this._markDirty();
-          });
-          break;
-        case "c-glogic":
-          // v0.11.0: nested-group logic toggle (all↔any) — the only
-          // per-group edit the form offers; children edit in JSON mode.
+          // v0.16.0: root AND nested groups share this handler — data-path
+          // absent = root; present = the group at that path.
           node.addEventListener("change", () => {
             const r = R(node);
             if (!r) return;
-            const child = ((r.conditions || {}).children || [])[Number(node.getAttribute("data-j"))];
-            if (!child || !Array.isArray(child.children)) return;
-            child.logic = node.value === "any" ? "any" : "all";
+            const p = node.getAttribute("data-path");
+            const g = p == null ? r.conditions : condAtPath(r.conditions, _parsePath(p));
+            if (!g || !Array.isArray(g.children)) return;
+            g.logic = node.value === "any" ? "any" : "all";
             this._markDirty();
           });
           break;
         case "c-add": {
           node.addEventListener("click", () => {
             const r = R(node);
+            if (!r) return;
             const kind = node.getAttribute("data-kind") || "compare";
             const fresh = kind === "band" ? emptyBandCondition()
               : kind === "state" ? emptyStateCondition() : emptyCondition();
-            r.conditions.children.push(fresh);
+            const p = node.getAttribute("data-path");
+            const g = p == null ? r.conditions : condAtPath(r.conditions, _parsePath(p));
+            if (!g || !Array.isArray(g.children)) return;
+            g.children.push(fresh);
+            this._markDirty();
+          });
+          break;
+        }
+        case "c-add-group": {
+          // v0.16.0: insert a nested group pre-seeded with one compare leaf —
+          // an empty group would immediately fail validation (dead end).
+          node.addEventListener("click", () => {
+            const r = R(node);
+            if (!r) return;
+            const p = node.getAttribute("data-path");
+            const path = _parsePath(p);
+            if (path.length >= 8) return; // engine depth cap (validateNode)
+            const g = p == null ? r.conditions : condAtPath(r.conditions, path);
+            if (!g || !Array.isArray(g.children)) return;
+            g.children.push({ logic: "all", children: [emptyCondition()] });
             this._markDirty();
           });
           break;
@@ -2930,37 +2984,47 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         case "c-kind":
           node.addEventListener("change", () => {
             const r = R(node);
-            const j = Number(node.getAttribute("data-j"));
+            if (!r) return;
+            const path = _parsePath(node.getAttribute("data-path"));
+            const old = condAtPath(r.conditions, path);
+            if (!old) return;
             const kind = node.value;
-            const old = r.conditions.children[j];
             const fresh = kind === "band" ? emptyBandCondition()
               : kind === "state" ? emptyStateCondition() : emptyCondition();
             fresh.sensor = old.sensor || "";
             fresh._seq = old._seq;
-            r.conditions.children[j] = fresh;
-            this._markDirty();
+            const parent = condParentAt(r.conditions, path);
+            const idx = path[path.length - 1];
+            if (parent && Array.isArray(parent.children) && idx >= 0 && idx < parent.children.length) {
+              parent.children[idx] = fresh;
+              this._markDirty();
+            }
           });
           break;
         case "c-op":
           node.addEventListener("change", () => {
             const r = R(node);
-            r.conditions.children[Number(node.getAttribute("data-j"))].op = node.value;
+            const c = r && condAtPath(r.conditions, _parsePath(node.getAttribute("data-path")));
+            if (!c) return;
+            c.op = node.value;
             this._markDirty();
           });
           break;
         case "c-zone":
           node.addEventListener("change", () => {
             const r = R(node);
-            r.conditions.children[Number(node.getAttribute("data-j"))].zone = node.value;
+            const c = r && condAtPath(r.conditions, _parsePath(node.getAttribute("data-path")));
+            if (!c) return;
+            c.zone = node.value;
             this._markDirty();
           });
           break;
         case "c-src": {
           node.addEventListener("change", () => {
             const r = R(node);
-            const j = Number(node.getAttribute("data-j"));
+            const c = r && condAtPath(r.conditions, _parsePath(node.getAttribute("data-path")));
+            if (!c) return;
             const key = node.getAttribute("data-t") || "target";
-            const c = r.conditions.children[j];
             const fresh = { source: node.value, threshold_id: "", entity: "", value: "" };
             if (key === "low") c.low = fresh;
             else if (key === "high") c.high = fresh;
@@ -2972,10 +3036,11 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         case "c-th":
           node.addEventListener("change", () => {
             const r = R(node);
-            const j = Number(node.getAttribute("data-j"));
+            const c = r && condAtPath(r.conditions, _parsePath(node.getAttribute("data-path")));
+            if (!c) return;
             const key = node.getAttribute("data-t") || "target";
-            const c = r.conditions.children[j];
             const slot = key === "low" ? "low" : key === "high" ? "high" : "target";
+            if (!c[slot]) return;
             c[slot].threshold_id = node.value;
             this._markDirty();
           });
@@ -2983,14 +3048,15 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         case "c-val":
           node.addEventListener("input", () => {
             const r = R(node);
-            const j = Number(node.getAttribute("data-j"));
+            const c = r && condAtPath(r.conditions, _parsePath(node.getAttribute("data-path")));
+            if (!c) return;
             const key = node.getAttribute("data-t");
             if (key) {
-              const c = r.conditions.children[j];
               const slot = key === "low" ? "low" : key === "high" ? "high" : "target";
+              if (!c[slot]) return;
               c[slot].value = node.value;
             } else {
-              r.conditions.children[j].value = node.value;
+              c.value = node.value;
             }
             noRerenderInput();
           });
@@ -2998,8 +3064,8 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         case "c-del":
           node.addEventListener("click", () => {
             const r = R(node);
-            const j = Number(node.getAttribute("data-j"));
-            r.conditions.children = r.conditions.children.filter((_, k) => k !== j);
+            if (!r) return;
+            removeCondAt(r.conditions, _parsePath(node.getAttribute("data-path")));
             this._markDirty();
           });
           break;
@@ -3211,14 +3277,23 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     });
   }
 
-  _stageEnt(kind, gi, ri, j, t, value) {
+  _stageEnt(kind, gi, ri, addr, t, value) {
     const r = this._staged.groups[gi]?.rules[ri];
     if (!r) return;
-    if (kind === "sensor") r.conditions.children[j].sensor = value;
-    else if (kind === "ent") {
+    if (kind === "sensor" || kind === "ent") {
+      // v0.16.0: condition fields carry a path (string, nested-aware);
+      // a legacy numeric addr still resolves through the flat children array.
+      const c = typeof addr === "string"
+        ? condAtPath(r.conditions, _parsePath(addr))
+        : r.conditions.children[addr];
+      if (!c) return;
+      if (kind === "sensor") { c.sensor = value; return; }
       const slot = t === "low" ? "low" : t === "high" ? "high" : "target";
-      r.conditions.children[j][slot].entity = value;
-    } else if (kind === "actgroup") {
+      if (c[slot]) c[slot].entity = value;
+      return;
+    }
+    const j = addr;
+    if (kind === "actgroup") {
       r.actions[j].group = value;
       r.actions[j].target = ""; // mutual exclusion (★1)
       r.actions[j]._tmode = "group";
@@ -3246,9 +3321,12 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
 
   // 方案1 field: pill (domain icon + name + mono id + state chip + ✕ clear),
   // manual entity_id input, or clickable placeholder — per approved mockup.
-  _entField(kind, gi, ri, j, t, value, placeholder) {
-    const key = `${kind}:${gi}:${ri}:${j}:${t || ""}`;
-    const attrs = `data-kind="${kind}" data-gi="${gi}" data-i="${ri}" data-j="${j}"${t ? ` data-t="${t}"` : ""}`;
+  _entField(kind, gi, ri, addr, t, value, placeholder) {
+    // addr: number = flat index (actions → data-j); string = condition path
+    // (dot-joined child indices → data-path, v0.16.0 nested editing).
+    const isPath = typeof addr === "string";
+    const key = `${kind}:${gi}:${ri}:${addr}:${t || ""}`;
+    const attrs = `data-kind="${kind}" data-gi="${gi}" data-i="${ri}" ${isPath ? `data-path="${addr}"` : `data-j="${addr}"`}${t ? ` data-t="${t}"` : ""}`;
     if (this._manualEnt === key) {
       return `<input class="txt ep-manual" data-act="ep-manual" ${attrs} value="${esc(value)}" placeholder="entity_id（Enter 確認・Esc 取消）">`;
     }
@@ -3282,20 +3360,26 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     if (!g) return "";
     const r = g.rules[p.ri];
     if (!r) return "";
-    if (p.kind === "sensor") return r.conditions.children[p.j]?.sensor || "";
-    if (p.kind === "ent") {
+    if (p.kind === "sensor" || p.kind === "ent") {
+      // v0.16.0: condition fields are path-addressed (nested-aware).
+      const c = typeof p.addr === "string"
+        ? condAtPath(r.conditions, _parsePath(p.addr))
+        : r.conditions.children[p.addr];
+      if (!c) return "";
+      if (p.kind === "sensor") return c.sensor || "";
       const slot = p.t === "low" ? "low" : p.t === "high" ? "high" : "target";
-      return r.conditions.children[p.j]?.[slot]?.entity || "";
+      return c[slot]?.entity || "";
     }
-    return r.actions[p.j]?.target || "";
+    return r.actions[p.addr]?.target || "";
   }
 
   _renderPicker() {
     this.shadowRoot.querySelectorAll(".ep-backdrop, .ep-pop").forEach((n) => n.remove());
     const p = this._picker;
     if (!p) return;
+    const addrSel = typeof p.addr === "string" ? `[data-path="${p.addr}"]` : `[data-j="${p.addr}"]`;
     const anchor = this._el.querySelector(
-      `[data-act="ep-open"][data-kind="${p.kind}"][data-gi="${p.gi}"][data-i="${p.ri}"][data-j="${p.j}"]${p.t ? `[data-t="${p.t}"]` : ""}`);
+      `[data-act="ep-open"][data-kind="${p.kind}"][data-gi="${p.gi}"][data-i="${p.ri}"]${addrSel}${p.t ? `[data-t="${p.t}"]` : ""}`);
     if (!anchor) return;
     const rect = anchor.getBoundingClientRect();
     const domains = (p.kind === "act" || p.kind === "egmembers") ? ACT_PICKER_DOMAINS
@@ -3356,11 +3440,12 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     const man = pop.querySelector('[data-ep="manual"]');
     if (man) man.addEventListener("click", () => {
       this._manualPrev = this._pickerCurrentValue();
-      this._manualEnt = `${p.kind}:${p.gi}:${p.ri}:${p.j}:${p.t || ""}`;
+      this._manualEnt = `${p.kind}:${p.gi}:${p.ri}:${p.addr}:${p.t || ""}`;
       this._closePicker();
       this._render();
+      const addrSel = typeof p.addr === "string" ? `[data-path="${p.addr}"]` : `[data-j="${p.addr}"]`;
       const inp = this._el.querySelector(
-        `[data-act="ep-manual"][data-kind="${p.kind}"][data-gi="${p.gi}"][data-i="${p.ri}"][data-j="${p.j}"]${p.t ? `[data-t="${p.t}"]` : ""}`);
+        `[data-act="ep-manual"][data-kind="${p.kind}"][data-gi="${p.gi}"][data-i="${p.ri}"]${addrSel}${p.t ? `[data-t="${p.t}"]` : ""}`);
       if (inp) { inp.focus(); inp.select(); }
     });
     const egMan = pop.querySelector('[data-ep="eg-manual"]');
@@ -3465,7 +3550,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       if (pop) { this._renderPickerList(pop); this._updateEgCommit(pop); }
       return;
     }
-    this._stageEnt(p.kind, p.gi, p.ri, p.j, p.t, id);
+    this._stageEnt(p.kind, p.gi, p.ri, p.addr, p.t, id);
     this._pushRecent(id);
     this._manualEnt = null;
     this._markDirty();
@@ -3500,7 +3585,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
   _pickerPickGroup(gid) {
     const p = this._picker;
     if (!p) return;
-    this._stageEnt("actgroup", p.gi, p.ri, p.j, p.t, gid);
+    this._stageEnt("actgroup", p.gi, p.ri, p.addr, p.t, gid);
     this._manualEnt = null;
     this._markDirty();
   }

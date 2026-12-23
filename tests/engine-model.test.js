@@ -18,6 +18,7 @@ import {
   templateSkeleton, templateToGroup, groupsReferencingSensor,
   parseDataLines, formatDataLines, parseClaimConflict, resetActionDataForKind,
   ruleToJsonText, ruleFromJson,
+  condAtPath, condParentAt, insertCondAt, removeCondAt,
 } from "../src/engine-model.js";
 
 test("config: normalize + stub", () => {
@@ -1115,38 +1116,123 @@ test("nested groups: validate rejects broken shapes with a path", () => {
   // the old broken path must never resurface: a group child is not a compare leaf
   const grp = ruleFromWs(WIND_WS).conditions.children[2];
   assert.equal(grp.kind, undefined);
-});
-
-test("v0.15.2: kind switch resets data; save never leaks stale fields", () => {
-  // save path: data-less kinds emit no data key even if the model carries
-  // stale fields (the cover_open position=50 residue bug)
-  assert.equal("data" in actionToSave(
-    {kind: "cover_open", target: "cover.x", data: {position: 50}}), false);
-  assert.equal("data" in actionToSave(
-    {kind: "cover_close", target: "cover.x", data: {position: 50}}), false);
-  assert.equal("data" in actionToSave(
-    {kind: "device_turn_off", target: "switch.x", data: {foo: 1}}), false);
-  // data-using kinds keep their payloads unchanged
-  assert.deepEqual(
-    actionToSave({kind: "cover_set_position", target: "cover.x", data: {position: 42}}).data,
-    {position: 42});
-  assert.deepEqual(
-    actionToSave({kind: "service_call", service: "n.p", data: {message: "hi"}}).data,
-    {message: "hi"});
-  // kind-change normalization
-  const a = {kind: "cover_set_position", data: {position: 50}};
-  resetActionDataForKind(a, "cover_open");
-  assert.deepEqual(a, {kind: "cover_open", data: {}});
-  const b = {kind: "service_call", service: "x.y", data: {message: "m"}};
-  resetActionDataForKind(b, "fire_event");
-  assert.deepEqual(b.data, {}); // semantic reset — no silent carry-over
-  const c = {kind: "cover_open", data: {}};
-  resetActionDataForKind(c, "cover_set_position");
-  assert.deepEqual(c.data, {}); // no prior position -> input shows blank
-  const d = {kind: "fire_event", data: {v: 1}};
-  resetActionDataForKind(d, "cover_set_position");
-  assert.deepEqual(d.data, {}); // non-numeric position is dropped
-  const e = {kind: "service_call", data: {position: 30}};
-  resetActionDataForKind(e, "cover_set_position");
-  assert.deepEqual(e.data, {position: 30}); // numeric position survives
-});
+});
+
+
+
+test("v0.15.2: kind switch resets data; save never leaks stale fields", () => {
+
+  // save path: data-less kinds emit no data key even if the model carries
+
+  // stale fields (the cover_open position=50 residue bug)
+
+  assert.equal("data" in actionToSave(
+
+    {kind: "cover_open", target: "cover.x", data: {position: 50}}), false);
+
+  assert.equal("data" in actionToSave(
+
+    {kind: "cover_close", target: "cover.x", data: {position: 50}}), false);
+
+  assert.equal("data" in actionToSave(
+
+    {kind: "device_turn_off", target: "switch.x", data: {foo: 1}}), false);
+
+  // data-using kinds keep their payloads unchanged
+
+  assert.deepEqual(
+
+    actionToSave({kind: "cover_set_position", target: "cover.x", data: {position: 42}}).data,
+
+    {position: 42});
+
+  assert.deepEqual(
+
+    actionToSave({kind: "service_call", service: "n.p", data: {message: "hi"}}).data,
+
+    {message: "hi"});
+
+  // kind-change normalization
+
+  const a = {kind: "cover_set_position", data: {position: 50}};
+
+  resetActionDataForKind(a, "cover_open");
+
+  assert.deepEqual(a, {kind: "cover_open", data: {}});
+
+  const b = {kind: "service_call", service: "x.y", data: {message: "m"}};
+
+  resetActionDataForKind(b, "fire_event");
+
+  assert.deepEqual(b.data, {}); // semantic reset — no silent carry-over
+
+  const c = {kind: "cover_open", data: {}};
+
+  resetActionDataForKind(c, "cover_set_position");
+
+  assert.deepEqual(c.data, {}); // no prior position -> input shows blank
+
+  const d = {kind: "fire_event", data: {v: 1}};
+
+  resetActionDataForKind(d, "cover_set_position");
+
+  assert.deepEqual(d.data, {}); // non-numeric position is dropped
+
+  const e = {kind: "service_call", data: {position: 30}};
+
+  resetActionDataForKind(e, "cover_set_position");
+
+  assert.deepEqual(e.data, {position: 30}); // numeric position survives
+
+});
+
+test("condTree: path helpers (condAtPath/condParentAt/insertCondAt/removeCondAt)", () => {
+  const root = { logic: "all", children: [
+    { kind: "compare", sensor: "a" },
+    { logic: "any", children: [
+      { kind: "state", sensor: "b" },
+      { kind: "band", sensor: "c", zone: "in", low: {}, high: {} },
+    ] },
+  ] };
+  assert.deepEqual(condAtPath(root, []), root);
+  assert.equal(condAtPath(root, [0]).sensor, "a");
+  assert.equal(condAtPath(root, [1, 1]).sensor, "c");
+  assert.equal(condAtPath(root, [1, 9]), null);
+  assert.equal(condAtPath(root, [0, 0]), null); // leaf has no children
+  assert.equal(condParentAt(root, [1, 1]), root.children[1]);
+  assert.equal(condParentAt(root, [0]), root);
+  assert.equal(insertCondAt(root, [1], { kind: "state", sensor: "d" }), true);
+  assert.equal(root.children[1].children.length, 3);
+  assert.equal(insertCondAt(root, [0], {}), false); // leaf is not a group
+  assert.equal(removeCondAt(root, [1, 2]), true);
+  assert.equal(root.children[1].children.length, 2);
+  assert.equal(removeCondAt(root, []), false); // root never removable
+  assert.equal(removeCondAt(root, [1, 9]), false);
+});
+
+test("validateStagedDetailed: nested condition errors carry ciPath", () => {
+  const mkRule = (children) => ({
+    name: "r", enabled: true, trigger: "level", duration_seconds: 0, cooldown: 0,
+    max_runtime_seconds: null, conditions: { logic: "all", children },
+    actions: [{ kind: "cover_close", target: "cover.x", delay_after: 0, on_failure: "continue" }],
+  });
+  const staged = { groups: [{ name: "g", rules: [mkRule([
+    { kind: "state", sensor: "sensor.rain_state", op: "eq", value: "沒下雨" },
+    { logic: "any", children: [
+      { kind: "compare", sensor: "", op: "gt", target: { source: "literal", value: "5" } },
+    ] },
+  ])] }], thresholds: [], entityGroups: [] };
+  const errs = validateStagedDetailed(staged).filter((e) => e.scope === "condition");
+  const leaf = errs.find((e) => e.field === "sensor");
+  assert.ok(leaf, "嵌套缺感測器应报错");
+  assert.deepEqual(leaf.ciPath, [1, 0]);
+  // 空巢狀群組 → 群組層錯誤的 ciPath 指向該群組
+  const staged2 = { groups: [{ name: "g", rules: [mkRule([
+    { kind: "state", sensor: "sensor.rain_state", op: "eq", value: "沒下雨" },
+    { logic: "any", children: [] },
+  ])] }], thresholds: [], entityGroups: [] };
+  const errs2 = validateStagedDetailed(staged2).filter((e) => e.scope === "condition");
+  const grp = errs2.find((e) => e.field === "conditions");
+  assert.ok(grp, "空群組应报错");
+  assert.deepEqual(grp.ciPath, [1]);
+});
