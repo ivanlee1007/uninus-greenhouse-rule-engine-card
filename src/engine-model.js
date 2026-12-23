@@ -914,6 +914,27 @@ export function entStateTone(state) {
   if (["closed", "closing", "off", "idle", "stopped"].includes(s)) return "off";
   return "";
 }
+
+/** v0.14.3: current value of a threshold for the 狀態徽章 display in
+ *  condition tokens — adopted (rollup-causal) thresholds are read-only and
+ *  ride their bound entity's live state (＋ its unit); internal thresholds
+ *  use their stored value. Returns {value, unit} or null when there is
+ *  nothing to show (missing entity / empty state / empty value). */
+export function thresholdCurrentValue(th, states) {
+  if (!th || typeof th !== "object") return null;
+  if (th.adopted) {
+    const eid = String(th.entity_id || "");
+    const s = eid && states ? states[eid] : null;
+    if (s && s.state !== undefined && s.state !== null && s.state !== "") {
+      const attrs = s.attributes || {};
+      return {value: String(s.state), unit: String(attrs.unit_of_measurement || th.unit || "")};
+    }
+    return null;
+  }
+  const v = th.value;
+  if (v === undefined || v === null || v === "") return null;
+  return {value: String(v), unit: String(th.unit || "")};
+}
 // ---------- entity picker（方案1：自建 picker 的呈現邏輯） ----------
 export const EP_DOMAIN_LABEL = {
   cover: "Cover・捲揚／遮陰", switch: "Switch・繼電器／開關", sensor: "Sensor・感測器",

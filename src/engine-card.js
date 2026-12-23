@@ -60,6 +60,7 @@ import {
   ruleToSave,
   templateToGroup,
   thresholdFromWs,
+  thresholdCurrentValue,
   thresholdSelectOptions,
   thresholdToSave,
   validateStagedDetailed, summarizeValidation,
@@ -1111,9 +1112,21 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     if (t.source === "threshold") {
       // v0.14.2: show the NAME (hover tooltip keeps the exact id); unknown
       // or dangling ids fall back to the id itself — never blank.
+      // v0.14.3: 狀態徽章 on → append the threshold's current value in the
+      // same ent-st badge style as sensors (adopted thresholds read through
+      // their bound entity).
       const id = t.threshold_id || "";
-      const name = this._thrNames()[id];
-      return `門檻值 <span title="${esc(id)}">${esc(name || id || "?")}</span>`;
+      const list = (this._staged && this._staged.thresholds) || [];
+      const th = list.find((x) => x && x.id === id) || null;
+      const name = th && th.name ? String(th.name) : id;
+      let badge = "";
+      if (this._entOpts && this._entOpts.state && th) {
+        const cur = thresholdCurrentValue(th, this._hass ? this._hass.states : null);
+        if (cur) {
+          badge = ` <span class="ent-st" title="門檻值現值">${esc(cur.value)}${cur.unit ? " " + esc(cur.unit) : ""}</span>`;
+        }
+      }
+      return `門檻值 <span title="${esc(id)}">${esc(name || id || "?")}</span>${badge}`;
     }
     return esc(String(t.value === "" || t.value == null ? "?" : t.value));
   }

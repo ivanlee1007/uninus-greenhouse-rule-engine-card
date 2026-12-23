@@ -9,7 +9,7 @@ import {
   emptyGroup, emptyRule, emptyCondition, emptyBandCondition,
   emptyStateCondition, emptyAction, emptyThreshold, emptyTarget, moveItem, moveRuleAcrossGroups,
   groupToSave, ruleToSave, actionToSave, thresholdToSave, condToSave,
-  groupFromWs, ruleFromWs, thresholdFromWs, thresholdSelectOptions, validateStaged,
+  groupFromWs, ruleFromWs, thresholdCurrentValue, thresholdFromWs, thresholdSelectOptions, validateStaged,
   validateStagedDetailed, summarizeValidation, entityCandidates,
   entDetailParts, entStateTone,
   epDomainLabel, epDomainIcon, epStateChip, epPushRecent, epSectionize,
@@ -451,6 +451,25 @@ test("fmtHit/fmtSnapshot: threshold refs show NAME via lookup, id fallback", () 
   const snap = {kind: "compare", sensor: "sensor.t", op: "lt", target: {threshold_id: "th1"}, current: 25.5, matched: true};
   assert.ok(fmtSnapshot(snap, {th1: "低溫門檻"}).includes("門檻值 低溫門檻"));
   assert.ok(fmtSnapshot(snap).includes("門檻值 th1"));
+});
+
+test("thresholdCurrentValue: internal stored value vs adopted entity read-through", () => {
+  const states = {
+    "sensor.ext_temp": {state: "19.5", attributes: {unit_of_measurement: "°C"}},
+    "sensor.dead": {state: "", attributes: {}},
+  };
+  assert.deepEqual(
+    thresholdCurrentValue({id: "t1", value: 30, unit: "°C", adopted: false}, states),
+    {value: "30", unit: "°C"});
+  assert.deepEqual(
+    thresholdCurrentValue({id: "t2", adopted: true, entity_id: "sensor.ext_temp", unit: ""}, states),
+    {value: "19.5", unit: "°C"});
+  // adopted with a dead/missing entity → nothing to show
+  assert.equal(thresholdCurrentValue({id: "t3", adopted: true, entity_id: "sensor.dead"}, states), null);
+  assert.equal(thresholdCurrentValue({id: "t4", adopted: true, entity_id: "sensor.nope"}, states), null);
+  // internal empty value → nothing to show
+  assert.equal(thresholdCurrentValue({id: "t5", value: ""}, states), null);
+  assert.equal(thresholdCurrentValue(null, states), null);
 });
 
 test("record formatting: action status + cutoff + snapshot", () => {
