@@ -131,7 +131,7 @@ const STYLES = `
   .rc input.num { width: 78px; }
   .rc input.txt { width: 150px; }
   .rc .sec { border: 1px solid var(--divider-color, #4a505c); border-radius: 8px; margin-bottom: 10px; }
-  .rc .sec > h3 { margin: 0; padding: 8px 10px; font-size: 14px; border-bottom: 1px solid var(--divider-color, #4a505c); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+  .rc .sec > h3 { margin: 0; padding: 8px 10px; font-size: 14px; border-bottom: 1px solid var(--divider-color, #4a505c); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; position: sticky; top: 0; z-index: 6; background: var(--card-background-color, #1c222b); }
   .rc .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 7px 10px; border-bottom: 1px solid var(--divider-color, #2c313a); }
   .rc .row:last-child { border-bottom: 0; }
   .rc .row.drag { cursor: grab; }
@@ -254,7 +254,7 @@ const STYLES = `
   .rc .doc { padding: 8px 12px; font-size: 13px; }
   .rc .doc li { margin: 4px 0; }
   .rc table.ft { width: 100%; border-collapse: collapse; }
-  .rc table.ft th { position: sticky; top: 0; background: var(--card-background-color, #1c222b); color: var(--secondary-text-color, #8fa0b0); font-size: 11px; text-transform: uppercase; letter-spacing: .4px; text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--divider-color, #4a505c); white-space: nowrap; z-index: 2; }
+  .rc table.ft th { position: sticky; top: var(--ghead-h, 0px); background: var(--card-background-color, #1c222b); color: var(--secondary-text-color, #8fa0b0); font-size: 11px; text-transform: uppercase; letter-spacing: .4px; text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--divider-color, #4a505c); white-space: nowrap; z-index: 2; }
   .rc table.ft td { padding: 6px 8px; border-bottom: 1px solid var(--divider-color, #2c313a); vertical-align: middle; font-size: 12.5px; }
   .rc table.ft tr:nth-child(even) td { background: var(--secondary-background-color, #181e27); }
   .rc table.ft tr.tr-hit td { box-shadow: inset 3px 0 0 #2e7d32; }
@@ -397,6 +397,17 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
 
   connectedCallback() {
     this._render();
+    // v0.15.3: the group h3 wraps at narrow widths → re-measure the sticky
+    // offsets (h3 height → --ghead-h) when the viewport changes size.
+    this._resizeAbort = new AbortController();
+    window.addEventListener("resize", () => this._syncGheadHeights(), { signal: this._resizeAbort.signal });
+  }
+
+  disconnectedCallback() {
+    if (this._resizeAbort) {
+      this._resizeAbort.abort();
+      this._resizeAbort = null;
+    }
   }
 
   // ---------------------------------------------------------------- loading
@@ -1004,6 +1015,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     parts.push(this._renderFooter());
     this._el.innerHTML = parts.join("");
     this._bind();
+    this._syncGheadHeights();
     if (this._scrollTo) {
       const target = this._scrollTo;
       this._scrollTo = null;
@@ -1027,6 +1039,17 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       }
       this._refocus = null;
     }
+  }
+
+  /** v0.15.3: sticky group headers — the table's sticky <th> row must sit
+   *  below the group h3, which wraps at narrow widths (height not fixed).
+   *  Measure each section's h3 and publish it as --ghead-h on the section. */
+  _syncGheadHeights() {
+    if (!this._el) return;
+    this._el.querySelectorAll(".sec").forEach((sec) => {
+      const h = sec.querySelector(":scope > h3");
+      if (h) sec.style.setProperty("--ghead-h", `${h.offsetHeight}px`);
+    });
   }
 
   _renderStorageAlert() {
@@ -1425,7 +1448,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         <td>${this._actBadges(r)}</td>
         <td class="audit">${this._fmtFired(rt.last_fired)}</td>
         <td class="audit">${rt.fired_count || 0}</td>
-        <td style="white-space:nowrap"><button data-act="rule-dup" data-gi="${gi}" data-i="${i}" class="btn sec" title="複製為新規則並進入編輯（儲存時擋下完全相同）">複製</button> <button data-act="rule-del" data-gi="${gi}" data-i="${i}" class="btn danger">刪除</button></td>
+        <td style="white-space:nowrap"><button data-act="rule-add-after" data-gi="${gi}" data-i="${i}" class="btn sec" title="在此列下方插入新規則（自動打開編輯器）">＋</button> <button data-act="rule-dup" data-gi="${gi}" data-i="${i}" class="btn sec" title="複製為新規則並進入編輯（儲存時擋下完全相同）">複製</button> <button data-act="rule-del" data-gi="${gi}" data-i="${i}" class="btn danger">刪除</button></td>
       </tr>`;
       if (open) {
         html += `<tr class="detail"><td colspan="10">${this._renderRuleEditor(g, gi, r, i)}</td></tr>`;
@@ -1823,6 +1846,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       <li><strong>規則引用感測器</strong>：${refs.length ? refs.map((r) => this._entLabel(r)).join("、") : "（尚無）"}</li>
       <li><strong>Entity 顯示</strong>：規則中的 entity 以 friendly name 顯示（entity_id 收在 tooltip）；頁首「ID 附註」「狀態徽章」為兩個獨立開關，可疊加顯示，個人偏好存於瀏覽器（localStorage），全站預設由卡片設定 entity_detail_id／entity_detail_state 決定；entity 不存在時一律顯示 ID＋⚠，永不空白。</li>
       <li><strong>群組收合</strong>：規則鏈分頁每個群組標題最左側的 ▼／▶ 按鈕可收合／展開該群組的規則表（省畫面空間）；收合狀態以群組 id 存於本瀏覽器（個人偏好，與 ID 附註／狀態徽章同類）。收合中的群組仍可在標題列拖放規則（附加到末尾、自動展開）。收合純屬檢視偏好，不影響規則資料與派工。</li>
+      <li><strong>逐列插入與黏性標題</strong>：規則鏈分頁每列最後的「＋」按鈕在該列正下方插入新規則並自動打開編輯器——規則順序即防火牆優先權（關在前、開啟次之、半開在後），插入位置就是優先權位置，不必捲回標題列用「＋規則」附加到末尾再拖曳定位；群組標題列（＋規則、插入範本、Dry-run、刪除群組）在捲動該群組時黏頂固定，表頭欄名列黏在其正下方。</li>
       <li><strong>Entity 選擇器</strong>：感測器、動作目標與比較目標欄位以 pill 顯示（網域圖示＋名稱＋ID＋狀態徽章，✕ 一鍵清除）；點擊 pill 開啟選取窗——可用中文名稱或 entity_id 搜尋（比對結果高亮）、領域 chips 附數量、依網域分組並置頂最近使用；↑↓ 移動、Enter 選定、Esc 關閉；選取窗底部「⌨ 手動輸入 entity_id」保留自由輸入。總覽查詢欄維持文字輸入＋▾。</li>
       <li><strong>實體群組</strong>：action 可選一個實體群組取代單一目標——引擎展開後逐成員驅動（一個 action 一個 step，紀錄顯示 n/N 與逐成員回授）。全部成員回授達標才算確認；on_failure 為群組層級（失敗即停＝首個失敗後其餘成員跳過）；delay_after 整組完成後只套一次；空群組記錄 no-members、不驅動（警告徽章）；獨佔（one-target-one-group）在成員層級成立；被規則引用的群組無法刪除（group_in_use＋引用清單）。</li>
       <li><strong>儲存</strong>＝entity_group_save＋thresholds_save＋group_delete＋entity_group_delete＋group_save 整份原子寫（實體群組先存，規則引用驗證在群組存在後才跑）；存檔不觸發動作（避免 surprise-fire）；Dry-run 永不驅動。</li>
@@ -2747,6 +2771,24 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
             copy.name = name;
             g.rules.splice(g.rules.indexOf(r) + 1, 0, copy);
             this._openRule = copy._seq;
+            this._markDirty();
+          });
+          break;
+        case "rule-add-after":
+          // v0.15.3: per-row insert — the new rule lands directly below the
+          // clicked row. Order is the firewall priority (close before
+          // half-open, open before half-open), so the insert position is
+          // functional, not just convenient; the editor opens and the view
+          // scrolls to the new row (reuses the _scrollTo {gi, ri} path).
+          node.addEventListener("click", () => {
+            const g = G(node);
+            const src = R(node);
+            if (!g || !src) return;
+            const r = emptyRule();
+            r._open = true;
+            this._openRule = r._seq;
+            g.rules.splice(g.rules.indexOf(src) + 1, 0, r);
+            this._scrollTo = { gi: Number(node.getAttribute("data-gi")), ri: g.rules.indexOf(r) };
             this._markDirty();
           });
           break;
