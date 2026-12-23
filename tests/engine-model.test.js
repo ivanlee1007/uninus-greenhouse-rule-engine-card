@@ -297,6 +297,19 @@ test("group round-trip: ws → row → ws preserves semantics", () => {
   });
 });
 
+test("group lock (v0.18.0): defaults off, round-trips through save/ws shapes", () => {
+  assert.equal(emptyGroup().locked, false);
+  const plain = groupFromWs({id: "g9", name: "N", rules: []});
+  assert.equal(plain.locked, false);
+  assert.equal(groupToSave(plain).locked, false);
+  const locked = groupFromWs({id: "g9", name: "N", locked: true, rules: []});
+  assert.equal(locked.locked, true);
+  const saved = groupToSave(locked);
+  assert.equal(saved.locked, true);
+  const again = groupFromWs(saved);
+  assert.equal(again.locked, true);
+});
+
 test("validateStaged: clean staged → no errors", () => {
   const g = emptyGroup();
   g.name = "G";

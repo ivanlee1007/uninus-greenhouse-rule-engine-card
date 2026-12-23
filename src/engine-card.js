@@ -130,6 +130,8 @@ const STYLES = `
   .rc .btn { background: var(--primary-color, #03a9f4); color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 13px; font-weight: 600; }
   .rc .btn.sec { background: transparent; color: var(--primary-text-color, #e8eaed); border: 1px solid var(--divider-color, #4a505c); font-weight: 400; }
   .rc .btn.danger { background: transparent; color: #e57373; border: 1px solid #b71c1c; font-weight: 400; }
+  /* v0.18.0: locked-group toggle — amber = frozen */
+  .rc .btn.lock-on { background: rgba(181, 137, 0, 0.10); color: #b58900; border: 1px solid #b58900; font-weight: 600; }
   .rc .btn.warn { background: #b71c1c; color: #fff; border: 0; }
   .rc .btn:disabled { opacity: .5; cursor: not-allowed; }
   .rc .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--divider-color, #4a505c); margin-bottom: 10px; }
@@ -880,6 +882,9 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
 
   // -------------------------------------------------------------------- drag
   _onDragStart(gi, index, ev) {
+    // v0.18.0: a locked group's rules can't start a drag.
+    const srcG = this._staged.groups[gi];
+    if (srcG && srcG.locked) { ev.preventDefault(); return; }
     this._dragGroup = gi;
     this._dragFrom = index;
     if (ev.dataTransfer) ev.dataTransfer.effectAllowed = "move";
@@ -901,6 +906,15 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
   }
   _onDrop(gi, index, ev) {
     ev.preventDefault();
+    // v0.18.0: refuse drops into (or out of) a locked group.
+    const tgtG = this._staged.groups[gi];
+    const srcG = this._dragGroup != null ? this._staged.groups[this._dragGroup] : null;
+    if ((tgtG && tgtG.locked) || (srcG && srcG.locked)) {
+      this._notice = "該群組已鎖定——無法移入或移出規則";
+      this._resetDrag();
+      this._render();
+      return;
+    }
     const fromGi = this._dragGroup;
     const from = this._dragFrom;
     if (fromGi != null && from != null) {
@@ -945,6 +959,13 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     if (fromGi == null || from == null) return;
     const target = this._staged.groups[gi];
     if (!target) return;
+    // v0.18.0: appending into a locked group is refused.
+    if (target.locked) {
+      this._notice = `「${target.name || "未命名"}」已鎖定——無法移入規則`;
+      this._resetDrag();
+      this._render();
+      return;
+    }
     if (fromGi === gi) {
       const g = this._staged.groups[gi];
       const last = (g.rules || []).length - 1;
@@ -1065,6 +1086,8 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
   // row background / grip / summary text stay draggable. Re-evaluated on every
   // mousedown, so no reset-on-dragend is needed.
   _armRowDrag(node) {
+    // v0.18.0: rules of a locked group are never draggable (no reorder).
+    if (node.getAttribute("data-locked")) { node.draggable = false; return; }
     node.addEventListener("mousedown", (ev) => {
       const tgt = ev.target;
       const inField = !!(tgt && tgt.closest && tgt.closest("input,select,textarea,button,label"));
@@ -1602,17 +1625,18 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     const collapsed = this._collapsed.has(ckey);
     let html = `<div class="sec"><h3 data-act="g-head" data-gi="${gi}">
       <button type="button" class="g-collapse${collapsed ? " collapsed" : ""}" data-act="g-collapse" data-gi="${gi}" title="${collapsed ? "展開此群組" : "收合此群組"}" aria-expanded="${collapsed ? "false" : "true"}">${G_CHEVRON}</button>
-      <input style="width:190px" data-act="g-name" data-gi="${gi}" value="${esc(g.name)}" placeholder="群組名稱">
-      <label class="ck" title="啟用群組"><input type="checkbox" data-act="g-enabled" data-gi="${gi}"${g.enabled ? " checked" : ""}>啟用</label>
-      <label class="ck" title="自動控制（manual＝控制軌暫停，研判軌仍記錄）"><input type="checkbox" data-act="g-auto" data-gi="${gi}"${g.auto_master ? " checked" : ""}>自動控制</label>
+      <input style="width:190px" data-act="g-name" data-gi="${gi}" value="${esc(g.name)}" placeholder="群組名稱"${g.locked ? ' disabled title="群組已鎖定"' : ""}>
+      <label class="ck" title="${g.locked ? "群組已鎖定" : "啟用群組"}"><input type="checkbox" data-act="g-enabled" data-gi="${gi}"${g.enabled ? " checked" : ""}${g.locked ? " disabled" : ""}>啟用</label>
+      <label class="ck" title="${g.locked ? "群組已鎖定" : "自動控制（manual＝控制軌暫停，研判軌仍記錄）"}"><input type="checkbox" data-act="g-auto" data-gi="${gi}"${g.auto_master ? " checked" : ""}${g.locked ? " disabled" : ""}>自動控制</label>
       <span class="chip">${(g.rules || []).length} 條規則</span>
       ${this._errsAt((e) => e.gi === gi) ? `<span class="chip" style="border-color:#8a2f2f;color:#ff9d9d">${this._validation.filter((e) => e.gi === gi).length} 項錯誤</span>` : ""}
       <span style="flex:1"></span>
-      <select data-act="g-tpl">${TEMPLATES.map((t) => `<option value="${t.key}"${this._tplKey === t.key ? " selected" : ""}>${esc(t.name)}</option>`).join("")}</select>
-      <button data-act="g-tpl-add" data-gi="${gi}" class="btn sec">插入範本</button>
+      <select data-act="g-tpl"${g.locked ? " disabled" : ""}>${TEMPLATES.map((t) => `<option value="${t.key}"${this._tplKey === t.key ? " selected" : ""}>${esc(t.name)}</option>`).join("")}</select>
+      <button data-act="g-tpl-add" data-gi="${gi}" class="btn sec"${g.locked ? ' disabled title="群組已鎖定"' : ""}>插入範本</button>
       <button data-act="dry-run" data-gi="${gi}" class="btn sec">Dry-run</button>
-      <button data-act="add-rule" data-gi="${gi}" class="btn">＋ 規則</button>
-      <button data-act="g-del" data-gi="${gi}" class="btn danger">刪除群組</button>
+      <button data-act="g-lock" data-gi="${gi}" class="btn${g.locked ? " lock-on" : " sec"}" title="${g.locked ? "解鎖群組——解鎖後可編輯、拖曳、新增、刪除" : "鎖定群組：所有設定固定，規則無法編輯、順序無法拖曳、無法新增刪除"}">${g.locked ? "🔒 已鎖定" : "🔓 鎖定"}</button>
+      <button data-act="add-rule" data-gi="${gi}" class="btn"${g.locked ? ' disabled title="群組已鎖定"' : ""}>＋ 規則</button>
+      <button data-act="g-del" data-gi="${gi}" class="btn danger"${g.locked ? ' disabled title="群組已鎖定——先解鎖才能刪除"' : ""}>刪除群組</button>
     </h3>`;
     if (!collapsed) {
     html += `<table class="ft"><thead><tr><th>#</th><th></th><th></th><th>規則</th><th>條件</th><th>觸發</th><th>動作</th><th>最近命中</th><th>計數</th><th></th></tr></thead><tbody>`;
@@ -1629,17 +1653,17 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       const mr = r.max_runtime_seconds
         ? ` <span class="audit">極限${esc(r.max_runtime_seconds)}s</span>` : "";
       const ruleErrs = this._errsAt((e) => e.gi === gi && e.ri === i);
-      html += `<tr class="${hit ? "tr-hit " : ""}${r.enabled ? "" : "tr-off"}${ruleErrs ? " tr-invalid" : ""}" data-act="rule-head" data-gi="${gi}" data-i="${i}" draggable="true">
+      html += `<tr class="${hit ? "tr-hit " : ""}${r.enabled ? "" : "tr-off"}${ruleErrs ? " tr-invalid" : ""}" data-act="rule-head" data-gi="${gi}" data-i="${i}" draggable="${g.locked ? "false" : "true"}" data-locked="${g.locked ? "1" : ""}">
         <td class="audit">${i + 1}</td>
         <td class="grip">⠿</td>
-        <td><label class="sw"><input type="checkbox" data-act="row-on" data-gi="${gi}" data-i="${i}"${r.enabled ? " checked" : ""}><span class="tr"></span></label></td>
+        <td><label class="sw"><input type="checkbox" data-act="row-on" data-gi="${gi}" data-i="${i}"${r.enabled ? " checked" : ""}${g.locked ? " disabled" : ""}><span class="tr"></span></label></td>
         <td class="nm" data-act="row-open" data-gi="${gi}" data-i="${i}">${esc(r.name || "（未命名）")}${ruleErrs ? ` <span class="field-err">⚠ ${ruleErrs.length}</span>` : ""}</td>
         <td>${this._condTokens(r) || `<span class="audit">—</span>`}</td>
         <td>${trig}${dur}${mr} <span class="audit">${esc(r.cooldown)}s</span></td>
         <td>${this._actBadges(r)}</td>
         <td class="audit">${this._fmtFired(rt.last_fired)}</td>
         <td class="audit">${rt.fired_count || 0}</td>
-        <td style="white-space:nowrap"><button data-act="rule-add-after" data-gi="${gi}" data-i="${i}" class="btn sec" title="在此列下方插入新規則（自動打開編輯器）">＋</button> <button data-act="rule-dup" data-gi="${gi}" data-i="${i}" class="btn sec" title="複製為新規則並進入編輯（儲存時擋下完全相同）">複製</button> <button data-act="rule-del" data-gi="${gi}" data-i="${i}" class="btn danger">刪除</button></td>
+        <td style="white-space:nowrap">${g.locked ? "" : `<button data-act="rule-add-after" data-gi="${gi}" data-i="${i}" class="btn sec" title="在此列下方插入新規則（自動打開編輯器）">＋</button> <button data-act="rule-dup" data-gi="${gi}" data-i="${i}" class="btn sec" title="複製為新規則並進入編輯（儲存時擋下完全相同）">複製</button> <button data-act="rule-del" data-gi="${gi}" data-i="${i}" class="btn danger">刪除</button>`}</td>
       </tr>`;
       if (open) {
         html += `<tr class="detail"><td colspan="10">${this._renderRuleEditor(g, gi, r, i)}</td></tr>`;
@@ -2922,10 +2946,31 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         case "g-auto":
           node.addEventListener("change", () => { G(node).auto_master = node.checked; this._markDirty(); });
           break;
+        case "g-lock":
+          // v0.18.0: group freeze. The toggle itself always works — it is the
+          // unlock path. Locking also closes any editor open inside the group.
+          node.addEventListener("click", () => {
+            const g = G(node);
+            if (!g) return;
+            g.locked = !g.locked;
+            if (g.locked && (g.rules || []).some((x) => x._seq === this._openRule)) {
+              this._openRule = null; // freeze closes the open editor too
+            }
+            this._notice = g.locked
+              ? `「${g.name || "未命名"}」已鎖定——規則無法編輯、順序無法拖曳、無法新增刪除（按儲存或等自動儲存生效）`
+              : `「${g.name || "未命名"}」已解鎖`;
+            this._markDirty();
+          });
+          break;
         case "g-del":
           node.addEventListener("click", () => {
             const g = G(node);
             if (!g) return;
+            if (g.locked) { // v0.18.0
+              this._notice = `「${g.name || "未命名"}」已鎖定——先解鎖才能刪除群組`;
+              this._render();
+              return;
+            }
             if (g.id) this._deletedGroups.push(g.id);
             this._staged.groups = this._staged.groups.filter((x) => x !== g);
             this._markDirty();
@@ -2955,6 +3000,11 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           node.addEventListener("click", () => {
             const g = G(node);
             if (!g) return;
+            if (g.locked) { // v0.18.0
+              this._notice = `「${g.name || "未命名"}」已鎖定——無法新增規則`;
+              this._render();
+              return;
+            }
             const r = emptyRule();
             r._open = true;
             this._openRule = r._seq;
@@ -2964,6 +3014,12 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           break;
         case "row-open":
           node.addEventListener("click", () => {
+            const g0 = G(node);
+            if (g0 && g0.locked) { // v0.18.0: frozen group — editor stays shut
+              this._notice = `「${g0.name || "未命名"}」已鎖定——先點表頭「解鎖」才能編輯`;
+              this._render();
+              return;
+            }
             const r = R(node);
             const wasOpen = this._openRule === r._seq;
             this._openRule = this._openRule === r._seq ? null : r._seq;
@@ -2981,6 +3037,11 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
             const g = G(node);
             const r = R(node);
             if (!g || !r) return;
+            if (g.locked) { // v0.18.0
+              this._notice = `「${g.name || "未命名"}」已鎖定——無法刪除規則`;
+              this._render();
+              return;
+            }
             g.rules = g.rules.filter((x) => x !== r);
             if (this._openRule === r._seq) this._openRule = null;
             this._markDirty();
@@ -2991,6 +3052,11 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
             const g = G(node);
             const r = R(node);
             if (!g || !r) return;
+            if (g.locked) { // v0.18.0
+              this._notice = `「${g.name || "未命名"}」已鎖定——無法複製規則`;
+              this._render();
+              return;
+            }
             const copy = duplicateRule(r);
             const base = `${r.name || "規則"}（複製）`;
             let name = base;
@@ -3015,6 +3081,11 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
             const g = G(node);
             const src = R(node);
             if (!g || !src) return;
+            if (g.locked) { // v0.18.0
+              this._notice = `「${g.name || "未命名"}」已鎖定——無法插入新規則`;
+              this._render();
+              return;
+            }
             const r = emptyRule();
             r._open = true;
             this._openRule = r._seq;

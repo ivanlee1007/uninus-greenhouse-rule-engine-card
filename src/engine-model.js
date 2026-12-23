@@ -153,6 +153,7 @@ export function emptyGroup() {
     name: "",
     enabled: true,
     auto_master: true,
+    locked: false, // v0.18.0: group freeze flag — persisted, UI-guarded
     rules: [],
     _open: false,
     _seq: nextSeq(),
@@ -525,6 +526,7 @@ export function groupToSave(group) {
     name: g.name || "",
     enabled: g.enabled !== false,
     auto_master: g.auto_master !== false,
+    locked: g.locked === true, // v0.18.0: group freeze flag
     rules: (g.rules || []).map(ruleToSave),
   };
   if (g.id) payload.id = g.id;
@@ -743,6 +745,7 @@ export function groupFromWs(raw) {
     name: g.name || "",
     enabled: g.enabled !== false,
     auto_master: g.auto_master !== false,
+    locked: g.locked === true, // v0.18.0: group freeze flag
     rules: (g.rules || []).map(ruleFromWs),
     runtime: g.runtime && typeof g.runtime === "object" ? g.runtime : {},
     matched: g.matched && typeof g.matched === "object" ? g.matched : {},
