@@ -74,6 +74,8 @@ import {
   entityGroupToSave, entityGroupUsage, groupEmptyWarnings, thresholdUsage,
   normalizeEntityGroup, newEntityGroupId, parseGroupInUseConflict,
   sensorViaGroupRefs, duplicateRule, ruleIdentity,
+  svcCatalog, svcFlat, svcFind, svcCandidates, svcDomainChips, svcRowSub,
+  svcInsertAtCursor, svcInsertKeyAtCursor,
 } from "./engine-model.js";
 
 const DOM = "uninus_greenhouse_rule_engine";
@@ -106,6 +108,11 @@ const G_CHEVRON = `<svg class="g-chev" width="12" height="12" viewBox="0 0 12 12
 // Recently-picked entities for the picker's 最近使用 section (newest first).
 function ecRecentsKey() {
   return ENT_DETAIL_KEY.split("-")[0] + "-ec-" + "recents";
+}
+// v0.19.0: recently-picked SERVICES live in their own key — an entity id and
+// a service id must never share one recents list.
+function ecSvcRecentsKey() {
+  return ENT_DETAIL_KEY.split("-")[0] + "-ec-" + "svcrecents";
 }
 
 const esc = (s) =>
@@ -314,6 +321,23 @@ const STYLES = `
   .rc .ov-card { border: 1px solid var(--divider-color, #4a505c); border-radius: 8px; padding: 10px; }
   .rc .ov-card .ov-hd { display: flex; gap: 6px; align-items: center; font-weight: 600; margin-bottom: 6px; flex-wrap: wrap; }
   .rc .ov-card .ov-hd .nm { flex: 1; min-width: 100px; }
+  /* v0.19.0: 呼叫服務 assistance — service field + hint chips (in-card). */
+  .rc input.svc-in { width: 230px; }
+  .rc .svc-chip-row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 3px 0; }
+  .rc .svc-chip-row .lbl { font-size: 12px; opacity: .72; margin-right: 2px; }
+  .rc .svc-fchip { border: 1px solid var(--divider-color, #4a505c); border-radius: 10px; padding: 1px 9px; font-size: 12px; cursor: pointer; background: transparent; color: inherit; font-family: ui-monospace, Consolas, monospace; }
+  .rc .svc-fchip:hover { background: rgba(127, 127, 127, .16); background: color-mix(in srgb, var(--primary-color, #1f6feb) 14%, transparent); border-color: var(--primary-color, #6db3f2); }
+  .rc .svc-fchip.req { border-color: #b58900; color: #b58900; font-weight: 600; }
+  .rc .ph-chip { border: 1px dashed var(--divider-color, #4a505c); border-radius: 10px; padding: 1px 8px; font-size: 11.5px; cursor: pointer; background: transparent; color: var(--secondary-text-color, #9fb0c0); font-family: ui-monospace, Consolas, monospace; }
+  .rc .ph-chip:hover { color: var(--primary-color, #6db3f2); border-color: var(--primary-color, #6db3f2); }
+  .rc .svc-warn { color: #b58900; font-size: 12px; margin: 2px 0; }
+  .rc .svc-note { color: var(--secondary-text-color, #9fb0c0); font-size: 12px; }
+  /* popup-side additions — NO .rc prefix (the popup lives outside .rc) */
+  .ep-chips.hscroll { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; }
+  .ep-chips.hscroll .ep-chip { white-space: nowrap; flex: none; }
+  .ep-row.svc .ep-n { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; }
+  .ep-stb.dim { opacity: .6; }
+  .ep-stb.resp { color: #e6c17a; border-color: #7a5c1d; }
 `;
 
 const TABS = [
@@ -344,6 +368,11 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._config = normalizeCardConfig({});
     this._hass = null;
     this._entries = null;
+    // v0.19.0: debounced hint-row refresh timer (service field typing).
+    // The service catalog is rebuilt from hass.services on every call —
+    // 365 entries is sub-millisecond, and identity caching would risk
+    // staleness when HA mutates the registry map in place.
+    this._svcHintTimer = null;
     this._staged = { groups: [], thresholds: [], entityGroups: [] };
     this._deletedGroups = [];
     this._deletedEntityGroups = [];
@@ -1848,14 +1877,23 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           html += `<span class="muted">位置</span><input class="num" type="number" min="0" max="100" data-act="a-pos" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc((a.data || {}).position ?? "")}">`;
         }
       } else if (a.kind === "service_call") {
-        html += `<input class="txt" data-act="a-service" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(a.service)}" placeholder="domain.name">`;
+        // v0.19.0: editable text + ▾ picker (ep-wrap, same pattern as the
+        // sensor query field) — most services have no friendly name, so the
+        // raw domain.name must stay directly visible and editable.
+        html += `<span class="ep-wrap"><input class="txt svc-in" data-act="a-service" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(a.service)}" placeholder="domain.name"><button type="button" class="ep-btn" data-act="ep-open" data-kind="svc" data-gi="${gi}" data-i="${ri}" data-j="${j}" title="選擇服務（可搜尋）">▾</button></span>`;
       } else if (a.kind === "fire_event") {
         html += `<input class="txt" data-act="a-event" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(a.event_type)}" placeholder="event_type">`;
       }
       html += `<span class="muted">延遲s</span><input class="num" type="number" min="0" step="any" data-act="a-delay" data-gi="${gi}" data-i="${ri}" data-j="${j}" value="${esc(a.delay_after)}">
         <select data-act="a-ofail" data-gi="${gi}" data-i="${ri}" data-j="${j}">${ON_FAILURE_MODES.map((m) => `<option value="${m}"${a.on_failure === m ? " selected" : ""}>${esc(ON_FAILURE_LABELS[m] || m)}</option>`).join("")}</select>
         <button data-act="a-del" data-gi="${gi}" data-i="${ri}" data-j="${j}" class="btn danger">刪除</button>${this._errHint(actErrs)}`;
-      if (a.kind === "service_call" || a.kind === "fire_event") {
+      if (a.kind === "service_call") {
+        // v0.19.0: hint row (known-field + placeholder chips) above the
+        // textarea; refreshed in place while typing (see the a-service case).
+        html += `<div style="flex-basis:100%"><div data-svc-hints="${gi}:${ri}:${j}">${this._svcHintsHtml(a, gi, ri, j)}</div>
+          <textarea class="txa" data-act="a-data" data-gi="${gi}" data-i="${ri}" data-j="${j}" placeholder="message={sensor} 現值 {value}">${esc(formatDataLines(a.data))}</textarea>
+        </div>`;
+      } else if (a.kind === "fire_event") {
         html += `<div style="flex-basis:100%">
           <span class="muted">資料（每行 key=value；可用佔位符 ${PLACEHOLDER_KEYS.map((k) => `{${k}}`).join(" ")}）</span>
           <textarea class="txa" data-act="a-data" data-gi="${gi}" data-i="${ri}" data-j="${j}" placeholder="message={sensor} 現值 {value}">${esc(formatDataLines(a.data))}</textarea>
@@ -2453,11 +2491,25 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._render();
   }
 
-  // -------------------------------------------------------------------- bind
+  // ---------------------------------------------------------- bind
   _bind() {
     const root = this.shadowRoot;
     const G = (node) => this._staged.groups[Number(node.getAttribute("data-gi") || -1)];
     const R = (node) => { const g = G(node); return g ? g.rules[Number(node.getAttribute("data-i") || -1)] : null; };
+    // v0.19.0: svc-ins chips are re-created IN PLACE by the debounced
+    // service-field hint refresh — delegate their clicks on the persistent
+    // .rc element so replacement nodes stay live (per-node binding would
+    // orphan them; the switch below must NOT also handle "svc-ins" or the
+    // default case leaves them to this listener alone).
+    if (!this._svcInsBound) {
+      this._svcInsBound = true;
+      this._el.addEventListener("click", (ev) => {
+        const chip = ev.target && ev.target.closest
+          ? ev.target.closest('[data-act="svc-ins"]')
+          : null;
+        if (chip) this._onSvcInsClick(chip);
+      });
+    }
     root.querySelectorAll("[data-act]").forEach((node) => {
       const act = node.getAttribute("data-act");
       const noRerenderInput = () => {
@@ -3399,8 +3451,23 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           break;
         case "a-service":
           node.addEventListener("input", () => {
-            R(node).actions[Number(node.getAttribute("data-j"))].service = node.value;
+            const r = R(node);
+            const j = Number(node.getAttribute("data-j"));
+            r.actions[j].service = node.value;
             noRerenderInput();
+            // v0.19.0: debounced targeted refresh of the hint row — a full
+            // re-render would drop focus from this input mid-typing. Re-resolve
+            // the staged action inside the timer (the captured reference may
+            // be stale after an auto-save re-sync replaced the arrays).
+            const gi = Number(node.getAttribute("data-gi"));
+            const ri = Number(node.getAttribute("data-i"));
+            clearTimeout(this._svcHintTimer);
+            this._svcHintTimer = setTimeout(() => {
+              const g2 = this._staged.groups[gi];
+              const a = g2 && g2.rules[ri] && g2.rules[ri].actions[j];
+              const box = this._el.querySelector(`[data-svc-hints="${gi}:${ri}:${j}"]`);
+              if (box && a) box.innerHTML = this._svcHintsHtml(a, gi, ri, j);
+            }, 350);
           });
           break;
         case "a-event":
@@ -3699,6 +3766,247 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     } catch { /* storage blocked (private mode etc.) */ }
   }
 
+  // ------------------------------------------------ v0.19.0 service picker
+  // 呼叫服務 assistance — catalog rebuilt from the LIVE hass.services
+  // registry on every call (read-only; zero engine changes). svcCatalog
+  // accepts both the plain domain map (HA 2026.12+) and the older
+  // `.domains` wrapper, and skips malformed entries.
+
+  _svcCatalog() {
+    return svcCatalog(this._hass && this._hass.services);
+  }
+
+  _loadSvcRecents() {
+    try {
+      const raw = localStorage.getItem(ecSvcRecentsKey());
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr.filter((x) => typeof x === "string") : [];
+    } catch { return []; }
+  }
+
+  _pushSvcRecent(id) {
+    if (!id) return;
+    try {
+      localStorage.setItem(ecSvcRecentsKey(), JSON.stringify(epPushRecent(this._loadSvcRecents(), id)));
+    } catch { /* storage blocked (private mode etc.) */ }
+  }
+
+  // Delegated svc-ins chip click (see _bind): known-field / placeholder chip
+  // → insert into the action's data textarea at the caret. Targeted DOM
+  // update only — the staged data re-parses from the textarea (same contract
+  // as the a-data input handler), so serialization is untouched. All chip
+  // content was escaped at render time (card-wide innerHTML contract).
+  _onSvcInsClick(chip) {
+    const gi = Number(chip.getAttribute("data-gi"));
+    const ri = Number(chip.getAttribute("data-i"));
+    const j = Number(chip.getAttribute("data-j"));
+    const g = this._staged.groups[gi];
+    const r = g && g.rules[ri];
+    if (!r || !r.actions[j]) return;
+    const ta = this._el.querySelector(
+      `[data-act="a-data"][data-gi="${gi}"][data-i="${ri}"][data-j="${j}"]`);
+    if (!ta) return;
+    const key = chip.getAttribute("data-ins-key");
+    const res = key != null && key !== ""
+      ? svcInsertKeyAtCursor(ta.value, ta.selectionStart, ta.selectionEnd, key)
+      : svcInsertAtCursor(ta.value, ta.selectionStart, ta.selectionEnd,
+          chip.getAttribute("data-ins-text") || "");
+    ta.value = res.text;
+    r.actions[j].data = parseDataLines(ta.value);
+    // Same dirty + auto-save + save-button contract as noRerenderInput in
+    // _bind (the delegated listener lives outside that closure).
+    this._dirty = true;
+    this._scheduleAutoSave();
+    const sv = this._el.querySelector('[data-act="save"]');
+    if (sv) sv.textContent = "儲存 ●";
+    ta.focus();
+    ta.setSelectionRange(res.start, res.end);
+  }
+
+  // Hint row above the service_call data textarea: known-field chips (click
+  // inserts `key=`), placeholder chips, or the degraded states — unknown
+  // service (amber warning, NON-blocking: the integration may load later),
+  // no field metadata (note line), registry not loaded yet (neutral).
+  // All dynamic values pass through esc() (card-wide innerHTML contract).
+  _svcHintsHtml(a, gi, ri, j) {
+    const svc = String((a && a.service) || "").trim();
+    const cat = this._svcCatalog();
+    const attrs = `data-gi="${gi}" data-i="${ri}" data-j="${j}"`;
+    let html = "";
+    if (!svc) {
+      html += `<div class="svc-chip-row"><span class="muted">選擇服務後，此處會列出它的已知欄位（點擊插入）。</span></div>`;
+    } else if (!cat || !Object.keys(cat).length) {
+      html += `<div class="svc-chip-row"><span class="svc-note">（服務註冊表尚未載入——欄位提示暫不可用）</span></div>`;
+    } else {
+      const e = svcFind(cat, svc);
+      if (!e) {
+        // Format-invalid ids are owned by the save-time validation error —
+        // don't double up; only well-formed but unknown ids get the warning.
+        if (/^[a-z0-9_]+\.[a-z0-9_]+$/.test(svc)) {
+          html += `<div class="svc-warn">⚠ 未在目前服務註冊表找到——若提供此服務的整合尚未載入，呼叫會失敗。格式合法、可儲存（不阻擋）。</div>`;
+        }
+      } else if (!e.fields.length) {
+        html += `<div class="svc-chip-row"><span class="svc-note">此服務未發布欄位中繼資料——資料仍可自由輸入。</span></div>`;
+      } else {
+        const chips = e.fields.map((f) => {
+          const tip = [f.required ? "必填" : "", f.example ? `範例：${f.example}` : "", f.description]
+            .filter(Boolean).join(" · ");
+          return `<button type="button" class="svc-fchip${f.required ? " req" : ""}" data-act="svc-ins" data-ins-key="${esc(f.key)}" ${attrs} title="${esc(tip)}">${esc(f.key)}${f.required ? "*" : ""}</button>`;
+        }).join("");
+        html += `<div class="svc-chip-row"><span class="lbl">已知欄位（點擊插入 key=）：</span>${chips}</div>`;
+      }
+    }
+    const ph = PLACEHOLDER_KEYS.map((k) =>
+      `<button type="button" class="ph-chip" data-act="svc-ins" data-ins-text="{${esc(k)}}" ${attrs} title="插入 {${esc(k)}}">{${esc(k)}}</button>`).join("");
+    html += `<div class="svc-chip-row"><span class="lbl">佔位符（點擊插入遊標處）：</span>${ph}</div>`;
+    return html;
+  }
+
+  _renderSvcPicker() {
+    const p = this._picker;
+    const anchor = this._el.querySelector(
+      `[data-act="ep-open"][data-kind="svc"][data-gi="${p.gi}"][data-i="${p.ri}"][data-j="${p.addr}"]`);
+    if (!anchor) return;
+    const rect = anchor.getBoundingClientRect();
+    const cat = this._svcCatalog();
+    const total = svcFlat(cat).length;
+    const backdrop = document.createElement("div");
+    backdrop.className = "ep-backdrop";
+    backdrop.addEventListener("click", () => this._closePicker());
+    const pop = document.createElement("div");
+    pop.className = "ep-pop";
+    const chips = [`<button type="button" class="ep-chip${p.domain === "all" ? " on" : ""}" data-ep-domain="all">全部 ${total}</button>`];
+    for (const dc of svcDomainChips(cat)) {
+      chips.push(`<button type="button" class="ep-chip${p.domain === dc.domain ? " on" : ""}" data-ep-domain="${esc(dc.domain)}">${esc(dc.domain)} ${dc.count}</button>`);
+    }
+    // The service input is already free-text editable — the footer is a
+    // keyboard hint, not a 手動輸入 link (entity-picker pattern, adapted).
+    pop.innerHTML = `<input class="ep-search" data-ep="search" placeholder="搜尋服務…（如：notify、line、message）" value="${esc(p.query)}">
+      <div class="ep-chips hscroll">${chips.join("")}</div><div class="ep-list"></div>
+      <div class="ep-foot">↑↓ 選擇 ・ Enter 確認 ・ Esc 關閉 ・ 輸入框本就可直接手動輸入</div>`;
+    this.shadowRoot.appendChild(backdrop);
+    this.shadowRoot.appendChild(pop);
+    const search = pop.querySelector('[data-ep="search"]');
+    search.addEventListener("input", () => { p.query = search.value; p.act = ""; this._renderSvcPickerList(pop); });
+    search.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") { this._closePicker(); return; }
+      const rows = [...pop.querySelectorAll("[data-ep-pick]")];
+      if (!rows.length) return;
+      if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+        ev.preventDefault();
+        let i = rows.findIndex((r) => r.getAttribute("data-ep-pick") === p.act);
+        i = ev.key === "ArrowDown" ? (i + 1) % rows.length : (i <= 0 ? rows.length - 1 : i - 1);
+        p.act = rows[i].getAttribute("data-ep-pick");
+        rows.forEach((r) => r.classList.toggle("act", r.getAttribute("data-ep-pick") === p.act));
+        rows[i].scrollIntoView({ block: "nearest" });
+      } else if (ev.key === "Enter") {
+        ev.preventDefault();
+        const pickId = rows.some((r) => r.getAttribute("data-ep-pick") === p.act)
+          ? p.act
+          : rows[0].getAttribute("data-ep-pick");
+        this._pickerPickSvc(pickId);
+      }
+    });
+    pop.querySelectorAll("[data-ep-domain]").forEach((btn) =>
+      // Route through _renderPicker so the stale backdrop/pop is removed
+      // first (same as the entity picker's chip handler) — calling
+      // _renderSvcPicker directly would stack duplicate popups.
+      btn.addEventListener("click", () => { p.domain = btn.getAttribute("data-ep-domain"); this._renderPicker(); }));
+    this._renderSvcPickerList(pop);
+    // Position AFTER the content exists (same discipline as the entity
+    // picker — measure the real popup height, flip on viewport overflow).
+    const popH = pop.offsetHeight || 440;
+    const top = rect.bottom + popH + 8 > window.innerHeight
+      ? Math.max(8, rect.top - popH - 4)
+      : rect.bottom + 4;
+    pop.style.top = top + "px";
+    pop.style.left = Math.min(rect.left, window.innerWidth - 442) + "px";
+    search.focus();
+    search.setSelectionRange(search.value.length, search.value.length);
+  }
+
+  _renderSvcPickerList(pop) {
+    const p = this._picker;
+    const listEl = pop.querySelector(".ep-list");
+    if (!p || !listEl) return;
+    const cat = this._svcCatalog();
+    let cands = svcCandidates(cat, p.query);
+    if (p.domain && p.domain !== "all") cands = cands.filter((c) => c.domain === p.domain);
+    const current = this._pickerSvcCurrent();
+    const q = String(p.query || "").trim();
+    const mark = (text) => {
+      const t = String(text == null ? "" : text);
+      if (!q) return esc(t);
+      const i = t.toLowerCase().indexOf(q.toLowerCase());
+      if (i < 0) return esc(t);
+      return `${esc(t.slice(0, i))}<mark>${esc(t.slice(i, i + q.length))}</mark>${esc(t.slice(i + q.length))}`;
+    };
+    const rowHtml = (c) => {
+      const sub = svcRowSub(c);
+      const badge = c.fields.length
+        ? `<span class="ep-stb">${c.fields.length} 欄位</span>`
+        : `<span class="ep-stb dim">無欄位中繼資料</span>`;
+      const resp = c.responseRequired
+        ? `<span class="ep-stb resp" title="此服務聲明必須回應；引擎目前不擷取回應內容">需回應</span>`
+        : "";
+      return `<button type="button" class="ep-row svc${c.id === current ? " current" : ""}${c.id === p.act ? " act" : ""}" data-ep-pick="${esc(c.id)}">`
+        + `<span class="ep-ic">⚙</span>`
+        + `<span class="ep-tx"><span class="ep-n">${mark(c.id)}</span>${sub ? `<span class="ep-i">${mark(sub)}</span>` : ""}</span>`
+        + resp + badge + `</button>`;
+    };
+    const grouped = p.domain === "all" && !q;
+    let html = "";
+    let shown = 0;
+    if (grouped) {
+      const byId = new Map(cands.map((c) => [c.id, c]));
+      const rec = this._loadSvcRecents().map((id) => byId.get(id)).filter(Boolean);
+      if (rec.length) {
+        html += `<div class="ep-gh">最近使用</div>`;
+        for (const c of rec) { if (shown >= 200) break; html += rowHtml(c); shown += 1; }
+      }
+      // Domain groups in count-desc order; recents also remain inside their
+      // own domain group (same fidelity rule as the entity picker).
+      for (const dc of svcDomainChips(cat)) {
+        const inDom = cands.filter((c) => c.domain === dc.domain);
+        if (!inDom.length) continue;
+        html += `<div class="ep-gh">${esc(dc.domain)}（${inDom.length}）</div>`;
+        for (const c of inDom) { if (shown >= 200) break; html += rowHtml(c); shown += 1; }
+      }
+    } else {
+      for (const c of cands) { if (shown >= 200) break; html += rowHtml(c); shown += 1; }
+    }
+    if (!shown) {
+      html = `<div class="ep-empty">沒有符合的服務——輸入框仍可手動填 domain.name。</div>`;
+    } else if (cands.length > shown) {
+      html += `<div class="ep-empty">還有 ${cands.length - shown} 個——請縮小搜尋範圍。</div>`;
+    }
+    listEl.innerHTML = html;
+    listEl.querySelectorAll("[data-ep-pick]").forEach((row) =>
+      row.addEventListener("click", () => this._pickerPickSvc(row.getAttribute("data-ep-pick"))));
+  }
+
+  _pickerSvcCurrent() {
+    const p = this._picker;
+    if (!p) return "";
+    const g = this._staged.groups[p.gi];
+    const r = g && g.rules[p.ri];
+    return (r && r.actions[p.addr] && r.actions[p.addr].service) || "";
+  }
+
+  _pickerPickSvc(id) {
+    const p = this._picker;
+    if (!p) return;
+    const g = this._staged.groups[p.gi];
+    const r = g && g.rules[p.ri];
+    if (!r || !r.actions[p.addr]) return;
+    r.actions[p.addr].service = id;
+    this._pushSvcRecent(id);
+    this._closePicker();
+    // Explicit pick → full re-render is fine (same as an entity pick): the
+    // hint row's field chips must follow the newly selected service.
+    this._markDirty();
+  }
+
   // 方案1 field: pill (domain icon + name + mono id + state chip + ✕ clear),
   // manual entity_id input, or clickable placeholder — per approved mockup.
   _entField(kind, gi, ri, addr, t, value, placeholder) {
@@ -3757,6 +4065,9 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this.shadowRoot.querySelectorAll(".ep-backdrop, .ep-pop").forEach((n) => n.remove());
     const p = this._picker;
     if (!p) return;
+    // v0.19.0: the service picker is registry-fed (hass.services) with its
+    // own row shape — separate render path; the entity path stays untouched.
+    if (p.kind === "svc") { this._renderSvcPicker(); return; }
     const addrSel = typeof p.addr === "string" ? `[data-path="${p.addr}"]` : `[data-j="${p.addr}"]`;
     const anchor = this._el.querySelector(
       `[data-act="ep-open"][data-kind="${p.kind}"][data-gi="${p.gi}"][data-i="${p.ri}"]${addrSel}${p.t ? `[data-t="${p.t}"]` : ""}`);

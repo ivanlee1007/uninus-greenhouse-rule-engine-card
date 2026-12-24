@@ -1160,6 +1160,151 @@ export function entityCandidates(states, domains, query) {
   return out;
 }
 
+// ------------------------------------------------------- service picker
+// v0.19.0: 呼叫服務 assistance — the service catalog normalized from the
+// LIVE hass.services registry (read-only; zero engine changes). On HA
+// 2026.12+ `hass.services` is a plain {domain: {name: meta}} map; older
+// frontends wrapped it in `.domains` — accept both shapes defensively.
+// The registry is untrusted input: malformed/null entries are skipped.
+
+/** Normalize raw hass.services → {domain: [entry]}, entries sorted by id.
+ *  entry: {id, domain, name, description, fields[], targetDomains[], responseRequired}
+ *  fields[]: {key, required, example, description, selectorType} */
+export function svcCatalog(services) {
+  const root = services && typeof services === "object"
+    ? (services.domains && typeof services.domains === "object" ? services.domains : services)
+    : {};
+  const out = {};
+  for (const [dom, svs] of Object.entries(root)) {
+    if (!svs || typeof svs !== "object" || Array.isArray(svs)) continue;
+    const arr = [];
+    for (const [name, meta] of Object.entries(svs)) {
+      if (!meta || typeof meta !== "object" || Array.isArray(meta)) continue;
+      const fields = [];
+      const f = meta.fields;
+      if (f && typeof f === "object" && !Array.isArray(f)) {
+        for (const [k, fv] of Object.entries(f)) {
+          if (!fv || typeof fv !== "object") continue;
+          let selectorType = "";
+          if (fv.selector && typeof fv.selector === "object" && !Array.isArray(fv.selector)) {
+            // The selector VALUE may be null ({text: null} = default config) —
+            // the KEY is the type; never read into the value.
+            const st = Object.keys(fv.selector)[0];
+            if (st) selectorType = st;
+          }
+          fields.push({
+            key: k,
+            required: fv.required === true,
+            example: fv.example !== undefined && fv.example !== null ? String(fv.example) : "",
+            description: typeof fv.description === "string" ? fv.description : "",
+            selectorType,
+          });
+        }
+      }
+      const targetDomains = [];
+      const tg = meta.target && typeof meta.target === "object" ? meta.target.entity : null;
+      if (Array.isArray(tg)) {
+        for (const t of tg) {
+          if (t && Array.isArray(t.domain)) {
+            for (const d of t.domain) if (d && !targetDomains.includes(d)) targetDomains.push(d);
+          }
+        }
+      }
+      arr.push({
+        id: `${dom}.${name}`,
+        domain: dom,
+        name: typeof meta.name === "string" ? meta.name : "",
+        description: typeof meta.description === "string" ? meta.description : "",
+        fields,
+        targetDomains,
+        responseRequired: !!(meta.response && typeof meta.response === "object" && meta.response.optional === false),
+      });
+    }
+    arr.sort((a, b) => a.id.localeCompare(b.id));
+    if (arr.length) out[dom] = arr;
+  }
+  return out;
+}
+
+/** Flat list of every catalog entry. */
+export function svcFlat(catalog) {
+  const out = [];
+  for (const arr of Object.values(catalog || {})) for (const e of arr || []) out.push(e);
+  return out;
+}
+
+/** Lookup one entry by "domain.name" id; null when absent. */
+export function svcFind(catalog, id) {
+  const dom = String(id || "").split(".")[0];
+  const arr = (catalog || {})[dom];
+  if (!Array.isArray(arr)) return null;
+  return arr.find((e) => e.id === id) || null;
+}
+
+/** Query filter over id / name / description / field keys; sorted by id. */
+export function svcCandidates(catalog, query) {
+  const q = String(query || "").trim().toLowerCase();
+  let rows = svcFlat(catalog);
+  if (q) {
+    rows = rows.filter((e) =>
+      e.id.toLowerCase().includes(q) ||
+      e.name.toLowerCase().includes(q) ||
+      e.description.toLowerCase().includes(q) ||
+      e.fields.some((f) => f.key.toLowerCase().includes(q)));
+  }
+  rows.sort((a, b) => a.id.localeCompare(b.id));
+  return rows;
+}
+
+/** Domain chips: [{domain, count}] — count desc, then domain asc. */
+export function svcDomainChips(catalog) {
+  const out = [];
+  for (const [dom, arr] of Object.entries(catalog || {})) {
+    if (Array.isArray(arr) && arr.length) out.push({ domain: dom, count: arr.length });
+  }
+  out.sort((a, b) => b.count - a.count || a.domain.localeCompare(b.domain));
+  return out;
+}
+
+/** Picker-row sub-line: friendly name → description → field summary. */
+export function svcRowSub(e) {
+  if (!e) return "";
+  if (e.name) return e.name;
+  if (e.description) return e.description;
+  if (e.fields && e.fields.length) {
+    const parts = e.fields.slice(0, 4).map((f) => f.key + (f.required ? "*" : ""));
+    return parts.join(", ") + (e.fields.length > 4 ? " …" : "");
+  }
+  return "";
+}
+
+/** Insert `str` at [start,end) of text; returns {text,start,end} (caret after). */
+export function svcInsertAtCursor(text, start, end, str) {
+  const t = String(text == null ? "" : text);
+  const s = String(str == null ? "" : str);
+  const a = Math.max(0, Math.min(start == null ? t.length : start, t.length));
+  const b = Math.max(a, Math.min(end == null ? a : end, t.length));
+  return { text: t.slice(0, a) + s + t.slice(b), start: a + s.length, end: a + s.length };
+}
+
+/** Insert a `key=` data line at the cursor. When a line already starts with
+ *  `key=`, the caret jumps there instead (no duplicate). Mid-line insertion
+ *  gets a leading newline. Pure — the card applies it to the textarea. */
+export function svcInsertKeyAtCursor(text, start, end, key) {
+  const t = String(text == null ? "" : text);
+  const k = String(key == null ? "" : key);
+  if (!k) return { text: t, start: start == null ? t.length : start, end: end == null ? (start == null ? t.length : start) : end };
+  const escRe = k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const m = t.search(new RegExp("^" + escRe + "=", "m"));
+  if (m >= 0) {
+    const pos = m + k.length + 1;
+    return { text: t, start: pos, end: pos };
+  }
+  const s = Math.max(0, Math.min(start == null ? t.length : start, t.length));
+  const pre = s > 0 && t[s - 1] !== "\n" ? "\n" : "";
+  return svcInsertAtCursor(t, s, end == null ? s : end, pre + k + "=");
+}
+
 // ------------------------------------------------------- dry-run + records
 
 function targetText(c, thresholdNames) {

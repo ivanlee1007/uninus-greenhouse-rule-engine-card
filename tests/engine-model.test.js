@@ -20,6 +20,8 @@ import {
   ruleToJsonText, ruleFromJson,
   condAtPath, condParentAt, insertCondAt, removeCondAt, effectiveAutoSaveDelay,
   moveCondAt, canMoveCondTo, condSubtreeGroupRelDepth,
+  svcCatalog, svcFlat, svcFind, svcCandidates, svcDomainChips, svcRowSub,
+  svcInsertAtCursor, svcInsertKeyAtCursor,
 } from "../src/engine-model.js";
 
 test("config: normalize + stub", () => {
@@ -1267,7 +1269,7 @@ test("validateStagedDetailed: nested condition errors carry ciPath", () => {
   ])] }], thresholds: [], entityGroups: [] };
   const errs = validateStagedDetailed(staged).filter((e) => e.scope === "condition");
   const leaf = errs.find((e) => e.field === "sensor");
-  assert.ok(leaf, "嵌套缺感測器应报错");
+  assert.ok(leaf, "嵌套缺感測器應報錯");
   assert.deepEqual(leaf.ciPath, [1, 0]);
   // 空巢狀群組 → 群組層錯誤的 ciPath 指向該群組
   const staged2 = { groups: [{ name: "g", rules: [mkRule([
@@ -1276,7 +1278,7 @@ test("validateStagedDetailed: nested condition errors carry ciPath", () => {
   ])] }], thresholds: [], entityGroups: [] };
   const errs2 = validateStagedDetailed(staged2).filter((e) => e.scope === "condition");
   const grp = errs2.find((e) => e.field === "conditions");
-  assert.ok(grp, "空群組应报错");
+  assert.ok(grp, "空群組應報錯");
   assert.deepEqual(grp.ciPath, [1]);
 });
 test("effectiveAutoSaveDelay: >=30s grace while the editor is open, base otherwise (v0.16.1)", () => {
@@ -1360,4 +1362,157 @@ test("moveCondAt + canMoveCondTo: depth cap mirrors validateCond (groups <= path
   // Leaves are uncapped: a leaf may land at any depth.
   const root4 = { logic: "all", children: [leaf, deep] };
   assert.equal(moveCondAt(root4, [0], [1], 0), true);
+});
+
+// ------------------------------------------------------- v0.19.0 service picker
+test("svcCatalog: plain map + .domains wrapper, malformed entries skipped", () => {
+  const plain = {
+    notify: {
+      send_message: {
+        fields: {
+          message: { required: true, example: "hi", selector: { text: null } },
+          title: { selector: { text: { multiline: false } } },
+          data: { selector: { object: null } },
+        },
+        target: { entity: [{ domain: ["notify"] }, { domain: ["notify", "mobile_app"] }] },
+      },
+      bare: {},
+      nullMeta: null,
+      arrMeta: [],
+    },
+    broken: "not-an-object",
+    script: { turn_on: { fields: {}, target: { entity: [{ domain: ["script"] }] } } },
+  };
+  const cat = svcCatalog(plain);
+  assert.deepEqual(Object.keys(cat).sort(), ["notify", "script"]); // broken skipped
+  const e = svcFind(cat, "notify.send_message");
+  assert.equal(e.domain, "notify");
+  assert.equal(e.name, "");
+  assert.equal(e.fields.length, 3);
+  assert.equal(e.fields[0].key, "message");
+  assert.equal(e.fields[0].required, true);
+  assert.equal(e.fields[0].example, "hi");
+  assert.equal(e.fields[0].selectorType, "text"); // null selector VALUE → key is type
+  assert.equal(e.fields[2].selectorType, "object");
+  assert.deepEqual(e.targetDomains, ["notify", "mobile_app"]); // deduped
+  assert.equal(e.responseRequired, false);
+  // .domains wrapper shape (older frontends)
+  const wrapped = svcCatalog({ domains: plain });
+  assert.ok(svcFind(wrapped, "notify.send_message"));
+  // null / undefined / empty input → empty catalog, never throws
+  assert.deepEqual(svcCatalog(null), {});
+  assert.deepEqual(svcCatalog(undefined), {});
+  assert.deepEqual(svcCatalog({}), {});
+});
+
+test("svcCatalog: responseRequired + name/description typing", () => {
+  const cat = svcCatalog({
+    d: {
+      a: { response: { optional: false }, name: 42, description: null },
+      b: { response: { optional: true } },
+      c: { name: "Friendly", description: "Desc" },
+    },
+  });
+  assert.equal(svcFind(cat, "d.a").responseRequired, true);
+  assert.equal(svcFind(cat, "d.a").name, ""); // non-string name ignored
+  assert.equal(svcFind(cat, "d.a").description, "");
+  assert.equal(svcFind(cat, "d.b").responseRequired, false);
+  assert.equal(svcFind(cat, "d.c").name, "Friendly");
+  assert.equal(svcFind(cat, "d.c").description, "Desc");
+});
+
+test("svcFlat / svcFind", () => {
+  const cat = svcCatalog({
+    x: { one: {}, two: {} },
+    y: { three: {} },
+  });
+  assert.equal(svcFlat(cat).length, 3);
+  assert.equal(svcFind(cat, "x.one").id, "x.one");
+  assert.equal(svcFind(cat, "x.nope"), null);
+  assert.equal(svcFind(cat, "nope.nope"), null);
+  assert.equal(svcFind(null, "x.one"), null);
+  assert.equal(svcFlat(null).length, 0);
+});
+
+test("svcCandidates: query over id / name / description / field keys", () => {
+  const cat = svcCatalog({
+    notify: {
+      line_notification: { name: "傳送訊息", fields: { message: {}, title: {} } },
+      mail: { description: "send via gmail", fields: {} },
+    },
+    tts: { speak: { fields: { media_player_entity_id: {} } } },
+  });
+  const ids = (q) => svcCandidates(cat, q).map((e) => e.id);
+  assert.deepEqual(ids(""), ["notify.line_notification", "notify.mail", "tts.speak"]); // id-sorted
+  assert.deepEqual(ids("LINE"), ["notify.line_notification"]); // id case-insensitive
+  assert.deepEqual(ids("訊息"), ["notify.line_notification"]); // name
+  assert.deepEqual(ids("gmail"), ["notify.mail"]); // description
+  assert.deepEqual(ids("media_player"), ["tts.speak"]); // field key
+  assert.deepEqual(ids("zzz"), []);
+  // entries sorted by id even when filter reorders
+  assert.deepEqual(ids("notify"), ["notify.line_notification", "notify.mail"]);
+});
+
+test("svcDomainChips: count desc, then domain asc", () => {
+  const cat = svcCatalog({
+    b: { x: {}, y: {} },
+    a: { z: {} },
+    c: { w: {}, v: {}, u: {} },
+  });
+  assert.deepEqual(svcDomainChips(cat), [
+    { domain: "c", count: 3 },
+    { domain: "b", count: 2 },
+    { domain: "a", count: 1 },
+  ]);
+  // empty-domain arrays dropped
+  const cat2 = svcCatalog({ d: {}, e: { f: {} } });
+  assert.deepEqual(svcDomainChips(cat2), [{ domain: "e", count: 1 }]);
+});
+
+test("svcRowSub: name → description → field summary", () => {
+  assert.equal(svcRowSub({ name: "N", description: "D", fields: [] }), "N");
+  assert.equal(svcRowSub({ name: "", description: "D", fields: [] }), "D");
+  assert.equal(
+    svcRowSub({ name: "", description: "", fields: [{ key: "a" }, { key: "b", required: true }] }),
+    "a, b*");
+  assert.equal(
+    svcRowSub({ name: "", description: "", fields: [1, 2, 3, 4, 5].map((i) => ({ key: "k" + i })) }),
+    "k1, k2, k3, k4 …");
+  assert.equal(svcRowSub({ name: "", description: "", fields: [] }), "");
+  assert.equal(svcRowSub(null), "");
+});
+
+test("svcInsertAtCursor: insert / replace selection / clamp", () => {
+  assert.deepEqual(svcInsertAtCursor("abc", 1, 1, "X"), { text: "aXbc", start: 2, end: 2 });
+  // selection replaced
+  assert.deepEqual(svcInsertAtCursor("abc", 0, 3, "Z"), { text: "Z", start: 1, end: 1 });
+  // clamped out-of-range indices
+  assert.deepEqual(svcInsertAtCursor("ab", 99, 99, "!"), { text: "ab!", start: 3, end: 3 });
+  // null text/start treated as empty/end
+  assert.deepEqual(svcInsertAtCursor(null, null, null, "q"), { text: "q", start: 1, end: 1 });
+  // null str inserts nothing
+  assert.deepEqual(svcInsertAtCursor("ab", 1, 1, null), { text: "ab", start: 1, end: 1 });
+});
+
+test("svcInsertKeyAtCursor: new key, existing key jump, newline, escaping", () => {
+  // fresh key at end of text
+  let r = svcInsertKeyAtCursor("message=hi", 10, 10, "title");
+  assert.equal(r.text, "message=hi\ntitle=");
+  assert.equal(r.start, "message=hi\ntitle=".length);
+  // caret mid-line gets a leading newline
+  r = svcInsertKeyAtCursor("ab", 2, 2, "k");
+  assert.equal(r.text, "ab\nk=");
+  // caret at line start (after \n) gets NO extra newline
+  r = svcInsertKeyAtCursor("ab\n", 3, 3, "k");
+  assert.equal(r.text, "ab\nk=");
+  // existing key → caret jumps after "key=", text unchanged (no duplicate)
+  r = svcInsertKeyAtCursor("title=t\nmessage=hi", 0, 0, "message");
+  assert.equal(r.text, "title=t\nmessage=hi");
+  assert.equal(r.start, "title=t\nmessage=".length);
+  // regex-special key is escaped literally
+  r = svcInsertKeyAtCursor("", 0, 0, "a.b");
+  assert.equal(r.text, "a.b=");
+  // empty key → passthrough
+  r = svcInsertKeyAtCursor("xyz", 1, 1, "");
+  assert.equal(r.text, "xyz");
 });
