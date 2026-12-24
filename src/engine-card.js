@@ -133,6 +133,10 @@ const STYLES = `
   .rc .btn.danger { background: transparent; color: #e57373; border: 1px solid #b71c1c; font-weight: 400; }
   /* v0.18.0: locked-group toggle — amber = frozen */
   .rc .btn.lock-on { background: rgba(181, 137, 0, 0.10); color: #b58900; border: 1px solid #b58900; font-weight: 600; }
+  /* v0.18.3: armed group-delete button — filled red + gentle pulse so the
+     second (confirming) click is impossible to miss. */
+  .rc .btn.danger.armed { background: #c62828; color: #fff; border-color: #c62828; font-weight: 600; animation: gdel-pulse 1.1s ease-in-out infinite; }
+  @keyframes gdel-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.7; } }
   .rc .btn.warn { background: #b71c1c; color: #fff; border: 0; }
   .rc .btn:disabled { opacity: .5; cursor: not-allowed; }
   .rc .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--divider-color, #4a505c); margin-bottom: 10px; }
@@ -343,6 +347,11 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._staged = { groups: [], thresholds: [], entityGroups: [] };
     this._deletedGroups = [];
     this._deletedEntityGroups = [];
+    // v0.18.3: two-step group-delete confirmation state (armed row index +
+    // expiry + disarm timer).
+    this._gDelArmId = null;
+    this._gDelArmUntil = 0;
+    this._gDelArmTimer = null;
     this._egEditing = null; // null | {mode:"new"} | {mode:"edit", ei}
     this._egDraft = null;   // {id, name, members[]} while the inline editor is open
     this._actuation = false;
@@ -1624,6 +1633,10 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     // v0.15.0: per-group fold — a collapsed group renders its header only.
     const ckey = this._groupCollapseKey(g);
     const collapsed = this._collapsed.has(ckey);
+    // v0.18.3: group-delete confirmation — the first click arms this row's
+    // 刪除群組 button (⚠ 確認刪除？) for a 5s window; only a second click
+    // inside the window deletes (accidental-deletion guard, user request).
+    const gDelArmed = this._gDelArmId === gi && Date.now() < this._gDelArmUntil;
     let html = `<div class="sec"><h3 data-act="g-head" data-gi="${gi}">
       <button type="button" class="g-collapse${collapsed ? " collapsed" : ""}" data-act="g-collapse" data-gi="${gi}" title="${collapsed ? "展開此群組" : "收合此群組"}" aria-expanded="${collapsed ? "false" : "true"}">${G_CHEVRON}</button>
       <input style="width:190px" data-act="g-name" data-gi="${gi}" value="${esc(g.name)}" placeholder="群組名稱"${g.locked ? ' disabled title="群組已鎖定"' : ""}>
@@ -1637,7 +1650,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       <button data-act="dry-run" data-gi="${gi}" class="btn sec">Dry-run</button>
       <button data-act="g-lock" data-gi="${gi}" class="btn${g.locked ? " lock-on" : " sec"}" title="${g.locked ? "解鎖群組——解鎖後可編輯、拖曳、新增、刪除" : "鎖定群組：所有設定固定，規則無法編輯、順序無法拖曳、無法新增刪除"}">${g.locked ? "🔒 已鎖定" : "🔓 鎖定"}</button>
       <button data-act="add-rule" data-gi="${gi}" class="btn"${g.locked ? ' disabled title="群組已鎖定"' : ""}>＋ 規則</button>
-      <button data-act="g-del" data-gi="${gi}" class="btn danger"${g.locked ? ' disabled title="群組已鎖定——先解鎖才能刪除"' : ""}>刪除群組</button>
+      <button data-act="g-del" data-gi="${gi}" class="btn danger${gDelArmed ? " armed" : ""}"${g.locked ? ' disabled title="群組已鎖定——先解鎖才能刪除"' : ""} title="${gDelArmed ? esc(`再按一次「⚠ 確認刪除？」才會刪除群組「${g.name || "未命名"}」`) : "刪除群組（兩段式確認：先按、再按確認）"}">${gDelArmed ? "⚠ 確認刪除？" : "刪除群組"}</button>
     </h3>`;
     if (!collapsed) {
     html += `<table class="ft"><thead><tr><th>#</th><th></th><th></th><th>規則</th><th>條件</th><th>觸發</th><th>動作</th><th>最近命中</th><th>計數</th><th></th></tr></thead><tbody>`;
@@ -2973,8 +2986,31 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
               this._render();
               return;
             }
+            // v0.18.3: two-step delete confirmation — the first click arms
+            // this row's button for a 5s window; only a second click inside
+            // the window deletes. Armed by row index: brand-new groups can
+            // lack an id, and the window is short.
+            const gi = Number(node.getAttribute("data-gi"));
+            const armed = this._gDelArmId === gi && Date.now() < this._gDelArmUntil;
+            if (!armed) {
+              this._gDelArmId = gi;
+              this._gDelArmUntil = Date.now() + 5000;
+              this._notice = `再按一次「⚠ 確認刪除？」才會刪除群組「${g.name || "未命名"}」（5 秒視窗，逾時自動取消）`;
+              this._render();
+              clearTimeout(this._gDelArmTimer);
+              this._gDelArmTimer = setTimeout(() => {
+                this._gDelArmId = null;
+                this._gDelArmUntil = 0;
+                this._render();
+              }, 5300);
+              return;
+            }
+            this._gDelArmId = null;
+            this._gDelArmUntil = 0;
+            clearTimeout(this._gDelArmTimer);
             if (g.id) this._deletedGroups.push(g.id);
             this._staged.groups = this._staged.groups.filter((x) => x !== g);
+            this._notice = `已刪除群組「${g.name || "未命名"}」——按儲存或等自動儲存生效。`;
             this._markDirty();
           });
           break;
