@@ -10,7 +10,8 @@ import {
   emptyStateCondition, emptyAction, emptyThreshold, emptyTarget, moveItem, moveRuleAcrossGroups,
   groupToSave, ruleToSave, actionToSave, thresholdToSave, condToSave,
   groupFromWs, ruleFromWs, thresholdCurrentValue, thresholdFromWs, thresholdSelectOptions, validateStaged,
-  validateStagedDetailed, summarizeValidation, actionTargetMismatch, entityCandidates,
+  validateStagedDetailed, summarizeValidation, actionTargetMismatch,
+  conditionDomainMismatch, smartDefaultCondition, CONDITION_PICKER_DOMAINS, entityCandidates,
   entDetailParts, entStateTone,
   epDomainLabel, epDomainIcon, epStateChip, epPushRecent, epSectionize,
   fmtHit, fmtActionStatus, isCutoffRecord, fmtCutoff, fmtDate, fmtSnapshot,
@@ -1782,4 +1783,100 @@ test("validateStagedDetailed: group member mismatch flows through egMembers", ()
   assert.equal(errs.length, 1);
   assert.equal(errs[0].field, "group");
   assert.ok(errs[0].text.includes("switch.b"));
+});
+
+// ------------------------------------------------ v0.22.0 condition domain guard
+
+test("v0.22.0 picker domains include the string-state device domains", () => {
+  for (const d of ["cover", "switch", "fan", "light", "sensor", "input_number", "input_boolean", "input_select", "binary_sensor"]) {
+    assert.ok(CONDITION_PICKER_DOMAINS.includes(d), d);
+  }
+});
+
+test("conditionDomainMismatch: string-state domains reject ordering ops", () => {
+  for (const dom of ["cover", "switch", "fan", "light", "input_boolean", "binary_sensor", "input_select"]) {
+    for (const op of ["gt", "lt", "ge", "le"]) {
+      const m = conditionDomainMismatch({ kind: "compare", sensor: `${dom}.x`, op, target: { source: "literal", value: "5" } });
+      assert.ok(m, `${dom}.${op}`);
+      assert.equal(m.field, "op");
+    }
+  }
+});
+
+test("conditionDomainMismatch: eq/ne with numeric or threshold targets are dead", () => {
+  const mNum = conditionDomainMismatch({ kind: "compare", sensor: "cover.x", op: "eq", target: { source: "literal", value: "5" } });
+  assert.ok(mNum && mNum.field === "value");
+  const mNum2 = conditionDomainMismatch({ kind: "compare", sensor: "switch.x", op: "ne", target: { source: "literal", value: "0" } });
+  assert.ok(mNum2 && mNum2.field === "value");
+  const mTh = conditionDomainMismatch({ kind: "compare", sensor: "cover.x", op: "eq", target: { source: "threshold", threshold_id: "t1" } });
+  assert.ok(mTh && mTh.field === "target");
+});
+
+test("conditionDomainMismatch: valid pairings and safe passes", () => {
+  // string literal target — the intended shape
+  assert.equal(conditionDomainMismatch({ kind: "compare", sensor: "cover.x", op: "eq", target: { source: "literal", value: "open" } }), null);
+  assert.equal(conditionDomainMismatch({ kind: "compare", sensor: "switch.x", op: "ne", target: { source: "literal", value: "off" } }), null);
+  // entity target — statically undecidable, never flag
+  assert.equal(conditionDomainMismatch({ kind: "compare", sensor: "cover.x", op: "eq", target: { source: "entity", entity: "cover.y" } }), null);
+  // legacy state kind — always meaningful
+  assert.equal(conditionDomainMismatch({ kind: "state", sensor: "cover.x", op: "eq", value: "closed" }), null);
+  // numeric-state domains — untouched (state type unknown)
+  assert.equal(conditionDomainMismatch({ kind: "compare", sensor: "sensor.x", op: "gt", target: { source: "literal", value: "5" } }), null);
+  assert.equal(conditionDomainMismatch({ kind: "band", sensor: "input_number.x", zone: "below", low: { source: "literal", value: "1" }, high: { source: "literal", value: "9" } }), null);
+  // unknown domain — never flag (avoid false kills)
+  assert.equal(conditionDomainMismatch({ kind: "compare", sensor: "weather.x", op: "gt", target: { source: "literal", value: "5" } }), null);
+  // band on string-state domain — dead
+  const mBand = conditionDomainMismatch({ kind: "band", sensor: "cover.x", zone: "below", low: { source: "literal", value: "1" }, high: { source: "literal", value: "9" } });
+  assert.ok(mBand && mBand.field === "conditions");
+  // groups / empty sensor / null — skip
+  assert.equal(conditionDomainMismatch({ logic: "all", children: [] }), null);
+  assert.equal(conditionDomainMismatch({ kind: "compare", sensor: "", op: "gt" }), null);
+  assert.equal(conditionDomainMismatch(null), null);
+});
+
+test("smartDefaultCondition: untouched numeric default flips to state+eq", () => {
+  const base = { kind: "compare", sensor: "", op: "gt", target: { source: "threshold", threshold_id: "", entity: "", value: "" } };
+  const sd = smartDefaultCondition({ ...base, sensor: "cover.x" });
+  assert.ok(sd);
+  assert.equal(sd.kind, "state");
+  assert.equal(sd.op, "eq");
+  assert.equal(sd.value, "");
+  // untouched default target required — a real threshold means deliberate config
+  assert.equal(smartDefaultCondition({ ...base, sensor: "cover.x", target: { source: "threshold", threshold_id: "t1" } }), null);
+  // op already touched — leave alone (the guard guides)
+  assert.equal(smartDefaultCondition({ ...base, sensor: "cover.x", op: "eq" }), null);
+  // numeric-domain sensor — no flip
+  assert.equal(smartDefaultCondition({ ...base, sensor: "sensor.x" }), null);
+  // other kinds / groups / empty — no flip
+  assert.equal(smartDefaultCondition({ ...base, sensor: "cover.x", kind: "state" }), null);
+  assert.equal(smartDefaultCondition({ logic: "all", children: [] }), null);
+  assert.equal(smartDefaultCondition({ ...base, sensor: "" }), null);
+});
+
+test("validateStagedDetailed: dead condition blocks save with located error", () => {
+  const staged = {
+    thresholds: [],
+    entityGroups: [],
+    groups: [{
+      id: "g1", name: "G", auto_master: true,
+      rules: [{
+        id: "r1", name: "R", enabled: true, trigger: "level", cooldown: 0,
+        duration_seconds: 0,
+        conditions: {
+          logic: "all",
+          children: [{ kind: "compare", sensor: "cover.wai_zhe_yin_1", op: "gt", target: { source: "literal", value: "5" } }],
+        },
+        actions: [{ kind: "cover_close", target: "cover.nan_shang_juan_yang", delay_after: 0, on_failure: "stop" }],
+      }],
+    }],
+  };
+  const all = validateStagedDetailed(staged);
+  const errs = all.filter((e) => e.scope === "condition");
+  assert.equal(errs.length, 1);
+  assert.equal(errs[0].field, "op");
+  assert.ok(errs[0].text.startsWith("群組 #1 規則 #1 條件 #1："));
+  assert.ok(errs[0].text.includes("恆不命中"));
+  // the guard tail is fixed → groups in the summary
+  const grp = summarizeValidation(all).find((s) => s.reason.includes("恆不命中"));
+  assert.ok(grp && grp.count === 1);
 });

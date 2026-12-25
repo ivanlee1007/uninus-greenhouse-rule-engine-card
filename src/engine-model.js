@@ -800,6 +800,84 @@ function validateTarget(t, tag, errors, loc) {
   }
 }
 
+// ---------- v0.22.0: condition kind ↔ sensor domain compatibility ----------
+// cover/switch/fan/light/input_boolean/binary_sensor/input_select report
+// STRING states (open/closed, on/off, …). The engine's compare path coerces
+// the current state with float() for numeric targets and never matches
+// ordering ops over strings — a numeric condition on a string-state entity
+// is a silently dead rule (records never fire), the same failure family as
+// the v0.21.0 action incident. Decision B (2026-12-25): hard block at save,
+// live inline hint in the editor (same pure function, single source).
+// Deliberately narrow: sensor/input_number domains are untouched (their
+// state type is unknown — a sensor may be numeric OR string), eq/ne with an
+// entity target passes (statically undecidable), unknown domains pass.
+
+/**
+ * Condition kind↔sensor-domain compatibility. Returns null when compatible
+ * or not checkable; otherwise {field, text} (text goes after the tag colon;
+ * the fixed tail groups repeats in the vsum summary).
+ */
+export function conditionDomainMismatch(c) {
+  if (!c || Array.isArray(c.children)) return null;
+  const sensor = String(c.sensor || "").trim();
+  if (!sensor) return null;
+  const dom = sensor.split(".")[0];
+  if (!STRING_STATE_DOMAINS.includes(dom)) return null;
+  const kind = c.kind || "compare";
+  if (kind === "state") return null; // legacy state kind — eq/ne strings, always meaningful
+  if (kind === "band") {
+    return {
+      field: "conditions",
+      text: `區間條件僅適用數值狀態實體——${dom} 的狀態是字串，引擎恆不命中；請改用「狀態」類型（等於／不等於）`,
+    };
+  }
+  const op = c.op;
+  const t = c.target || {};
+  if (op === "gt" || op === "lt" || op === "ge" || op === "le") {
+    return {
+      field: "op",
+      text: `大於／小於類運算不適用 ${dom} 字串狀態（引擎恆不命中）；請改用「等於／不等於」＋狀態值，或改選「狀態」類型`,
+    };
+  }
+  if (t.source === "threshold") {
+    return {
+      field: "target",
+      text: `門檻值是數字——與 ${dom} 字串狀態比較恆不命中；請改用固定值（狀態字串）或「狀態」類型`,
+    };
+  }
+  if (t.source === "literal") {
+    const v = String(t.value == null ? "" : t.value).trim();
+    if (v !== "" && !Number.isNaN(Number(v))) {
+      return {
+        field: "value",
+        text: `固定值是數字——與 ${dom} 字串狀態比較恆不命中；請填狀態字串（如 open／on）`,
+      };
+    }
+  }
+  return null; // eq/ne + string literal, or entity target (undecidable)
+}
+
+/**
+ * v0.22.0 smart default (decision C): when the sensor is a string-state
+ * domain entity and the condition still sits on its untouched numeric
+ * default (compare + gt + empty threshold target), flip it to state + eq —
+ * the only meaningful pairing out of the box. Returns a new object or null.
+ * A real threshold / touched op means deliberate config — leave it alone
+ * (the guard's live hint guides the fix instead).
+ */
+export function smartDefaultCondition(c) {
+  if (!c || Array.isArray(c.children)) return null;
+  if (c.kind !== "compare" || c.op !== "gt") return null;
+  const sensor = String(c.sensor || "").trim();
+  if (!sensor) return null;
+  const dom = sensor.split(".")[0];
+  if (!STRING_STATE_DOMAINS.includes(dom)) return null;
+  const t = c.target || {};
+  const untouched = t.source === "threshold" && !String(t.threshold_id || "").trim();
+  if (!untouched) return null;
+  return { ...c, kind: "state", op: "eq", value: "" };
+}
+
 function validateCond(c, tag, errors, loc, depth) {
   const d = depth || 0;
   // v0.11.0: nested condition group — mirrors rules.py validate_node:
@@ -833,6 +911,9 @@ function validateCond(c, tag, errors, loc, depth) {
     if (!BAND_ZONES.includes(c.zone)) errors.push({ ...loc, field: "zone", text: `${tag}：區間位置無效` });
     validateTarget(c.low, `${tag} 下界`, errors, { ...loc, field: "low" });
     validateTarget(c.high, `${tag} 上界`, errors, { ...loc, field: "high" });
+    // v0.22.0: string-state domain + band = dead condition (hard block).
+    const mmBand = conditionDomainMismatch(c);
+    if (mmBand) errors.push({ ...loc, field: mmBand.field, text: `${tag}：${mmBand.text}` });
     return;
   }
   if (c.kind === "state") {
@@ -844,6 +925,10 @@ function validateCond(c, tag, errors, loc, depth) {
   }
   if (!OPS.includes(c.op)) errors.push({ ...loc, field: "op", text: `${tag}：運算子無效` });
   validateTarget(c.target, `${tag} 目標`, errors, { ...loc, field: "target" });
+  // v0.22.0: kind↔domain compatibility for compare conditions (decision B
+  // hard-block) — string-state domains only support eq/ne + string targets.
+  const mm = conditionDomainMismatch(c);
+  if (mm) errors.push({ ...loc, field: mm.field, text: `${tag}：${mm.text}` });
 }
 
 function validateNode(node, tag, errors, loc) {
@@ -1229,6 +1314,15 @@ export function epSectionize(cands, recentsIds, domainOrder, grouped) {
 
 export const SENSOR_PICKER_DOMAINS = ["sensor", "input_number", "input_boolean", "input_select", "binary_sensor"];
 export const ACT_PICKER_DOMAINS = ["cover", "switch", "input_boolean", "fan", "light"];
+// v0.22.0: condition-target picker domains — the sensor-domain list plus the
+// string-state device domains (decision A: cover+switch+fan+light). Their
+// states are strings, so only eq/ne comparisons are meaningful (the guard
+// below enforces it at save time; the editor hints it live).
+export const CONDITION_PICKER_DOMAINS = [...SENSOR_PICKER_DOMAINS, "cover", "switch", "fan", "light"];
+// Domains whose states are always strings — numeric ordering ops and numeric
+// targets never match against them (engine float() coercion fails → dead
+// condition, the same silent-failure family as the v0.21.0 action incident).
+export const STRING_STATE_DOMAINS = ["cover", "switch", "input_boolean", "binary_sensor", "input_select", "fan", "light"];
 
 /** Entity candidates for the picker: filter by domain set, match the
  *  query against entity_id AND friendly_name (the old datalist matched

@@ -76,7 +76,8 @@ import {
   validateStagedDetailed, summarizeValidation, actionTargetMismatch,
   condAtPath, condParentAt, insertCondAt, removeCondAt, effectiveAutoSaveDelay,
   moveCondAt, canMoveCondTo,
-  entityCandidates, SENSOR_PICKER_DOMAINS, ACT_PICKER_DOMAINS,
+  entityCandidates, SENSOR_PICKER_DOMAINS, CONDITION_PICKER_DOMAINS, ACT_PICKER_DOMAINS,
+  conditionDomainMismatch, smartDefaultCondition,
   entDetailParts, entStateTone,
   epDomainLabel, epDomainIcon, epStateChip, epPushRecent, epSectionize,
   entityGroupToSave, entityGroupUsage, groupEmptyWarnings, thresholdUsage,
@@ -737,6 +738,14 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
 
   _errHint(errs) {
     return errs ? `<span class="field-err">⚠ ${esc(errs[0].reason)}</span>` : "";
+  }
+
+  /** v0.22.0: live condition domain-compat hint — the SAME pure function as
+   *  the save guard (single source). Kind select and sensor field are
+   *  structural (re-render) operations, so this updates live. */
+  _condLiveHint(c) {
+    const mm = conditionDomainMismatch(c);
+    return mm ? `<div style="flex-basis:100%"><span class="field-err">⚠ ${esc(mm.text)}</span></div>` : "";
   }
 
   // ---------------------------------------------------------------- actions
@@ -2160,6 +2169,37 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     return map;
   }
 
+  /** v0.22.0: state-value suggestions for the datalist on state/literal
+   *  inputs — per-domain common states; input_select reads the entity's own
+   *  options attribute (zero engine change). */
+  _stateSuggestions(sensorId) {
+    const dom = String(sensorId || "").split(".")[0];
+    if (dom === "cover") return ["open", "closed", "opening", "closing"];
+    if (dom === "switch" || dom === "input_boolean" || dom === "fan" || dom === "light") {
+      return ["on", "off"];
+    }
+    if (dom === "input_select") {
+      const opts = this._hass?.states?.[sensorId]?.attributes?.options;
+      return Array.isArray(opts) ? opts.map(String) : [];
+    }
+    return [];
+  }
+
+  /** v0.22.0: apply smartDefaultCondition to the condition at a picker
+   *  address (sensor fields only) — structural change, caller re-renders. */
+  _applySmartDefault(kind, gi, ri, addr, t) {
+    if (kind !== "sensor") return;
+    const g = this._staged.groups[gi];
+    const r = g && g.rules[ri];
+    if (!r) return;
+    const c = typeof addr === "string"
+      ? condAtPath(r.conditions, _parsePath(addr))
+      : (r.conditions.children || [])[addr];
+    if (!c) return;
+    const sd = smartDefaultCondition(c);
+    if (sd) Object.assign(c, sd);
+  }
+
   _actBadges(r) {
     const acts = r.actions || [];
     if (!acts.length) return `<span class="audit">—</span>`;
@@ -2471,16 +2511,22 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       ${this._entField("sensor", gi, ri, pStr, "", c.sensor, "點擊選擇感測器…")}`;
     if (c.kind === "band") {
       html += `<select data-act="c-zone" ${addr}>${BAND_ZONES.map((z) => `<option value="${z}"${c.zone === z ? " selected" : ""}>${esc(BAND_ZONE_LABELS[z] || z)}</option>`).join("")}</select>`;
-      html += this._targetEditor("low", c.low, gi, ri, pStr, thOpts);
-      html += this._targetEditor("high", c.high, gi, ri, pStr, thOpts);
+      html += this._targetEditor("low", c.low, gi, ri, pStr, thOpts, c.sensor);
+      html += this._targetEditor("high", c.high, gi, ri, pStr, thOpts, c.sensor);
     } else if (c.kind === "state") {
       html += `<select data-act="c-op" ${addr}>${STATE_OPS.map((o) => `<option value="${o}"${c.op === o ? " selected" : ""}>${o === "eq" ? "等於 =" : "不等於 ≠"}</option>`).join("")}</select>`;
-      html += `<input class="txt" data-act="c-val" ${addr} value="${esc(c.value)}" placeholder="狀態值（字串）">`;
+      // v0.22.0: state-value suggestions (datalist) per the sensor's domain.
+      const stSugg = this._stateSuggestions(c.sensor);
+      const stDlId = `dl-st-${gi}-${ri}-${String(pStr).replace(/\./g, "_")}`;
+      html += `<input class="txt" data-act="c-val" ${addr} value="${esc(c.value)}" placeholder="狀態值（字串）"${stSugg.length ? ` list="${stDlId}"` : ""}>`;
+      if (stSugg.length) {
+        html += `<datalist id="${stDlId}">${stSugg.map((s) => `<option value="${esc(s)}">`).join("")}</datalist>`;
+      }
     } else {
       html += `<select data-act="c-op" ${addr}>${OPS.map((o) => `<option value="${o}"${c.op === o ? " selected" : ""}>${esc(OP_LABELS[o])}</option>`).join("")}</select>`;
-      html += this._targetEditor("target", c.target, gi, ri, pStr, thOpts);
+      html += this._targetEditor("target", c.target, gi, ri, pStr, thOpts, c.sensor);
     }
-    html += `${this._condMoveBtns(path, gi, ri)}<button data-act="c-del" ${addr} class="btn danger">刪除</button>${this._errHint(errs)}</div>`;
+    html += `${this._condMoveBtns(path, gi, ri)}<button data-act="c-del" ${addr} class="btn danger">刪除</button>${this._condLiveHint(c)}${this._errHint(errs)}</div>`;
     html += this._condMovePanelIfOpen(gi, ri, path);
     return html;
   }
@@ -2599,7 +2645,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     return html;
   }
 
-  _targetEditor(key, t, gi, ri, addr, thOpts) {
+  _targetEditor(key, t, gi, ri, addr, thOpts, sensor) {
     const tgt = t || { source: "threshold", threshold_id: "", entity: "", value: "" };
     const addrAttr = typeof addr === "string" ? `data-path="${addr}"` : `data-j="${addr}"`;
     let html = `<select data-act="c-src" data-t="${key}" data-gi="${gi}" data-i="${ri}" ${addrAttr}>
@@ -2614,7 +2660,14 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     } else if (tgt.source === "entity") {
       html += this._entField("ent", gi, ri, addr, key, tgt.entity, "點擊選擇 entity…");
     } else {
-      html += `<input class="txt" data-act="c-val" data-t="${key}" data-gi="${gi}" data-i="${ri}" ${addrAttr} value="${esc(tgt.value)}" placeholder="值（數字或字串）">`;
+      // v0.22.0: literal target value — state suggestions when the condition's
+      // sensor is a string-state domain entity.
+      const tgSugg = this._stateSuggestions(sensor);
+      const tgDlId = `dl-tg-${key}-${gi}-${ri}-${typeof addr === "string" ? addr.replace(/\./g, "_") : addr}`;
+      html += `<input class="txt" data-act="c-val" data-t="${key}" data-gi="${gi}" data-i="${ri}" ${addrAttr} value="${esc(tgt.value)}" placeholder="值（數字或字串）"${tgSugg.length ? ` list="${tgDlId}"` : ""}>`;
+      if (tgSugg.length) {
+        html += `<datalist id="${tgDlId}">${tgSugg.map((s) => `<option value="${esc(s)}">`).join("")}</datalist>`;
+      }
     }
     return html;
   }
@@ -3328,7 +3381,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
             noRerenderInput();
           });
           node.addEventListener("keydown", (ev) => {
-            if (ev.key === "Enter") { ev.preventDefault(); this._manualEnt = null; this._markDirty(); }
+            if (ev.key === "Enter") { ev.preventDefault(); this._manualEnt = null; this._applySmartDefault(kind, gi, ri, addr, t); this._markDirty(); }
             else if (ev.key === "Escape") {
               ev.preventDefault();
               this._stageEnt(kind, gi, ri, addr, t, this._manualPrev);
@@ -4795,7 +4848,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     if (!anchor) return;
     const rect = anchor.getBoundingClientRect();
     const domains = (p.kind === "act" || p.kind === "egmembers") ? ACT_PICKER_DOMAINS
-      : p.kind === "query" || p.kind === "actgroup" ? [] : SENSOR_PICKER_DOMAINS;
+      : p.kind === "query" || p.kind === "actgroup" ? [] : CONDITION_PICKER_DOMAINS;
     const all = entityCandidates(this._hass?.states || {}, domains, "");
     const counts = new Map();
     for (const c of all) counts.set(c.domain, (counts.get(c.domain) || 0) + 1);
@@ -4895,7 +4948,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     if (!p || !listEl) return;
     if (p.kind === "actgroup") { this._renderGroupPickerList(pop, listEl); return; }
     const domains = (p.kind === "act" || p.kind === "egmembers") ? ACT_PICKER_DOMAINS
-      : p.kind === "query" ? [] : SENSOR_PICKER_DOMAINS;
+      : p.kind === "query" ? [] : CONDITION_PICKER_DOMAINS;
     let cands = entityCandidates(this._hass?.states || {}, domains, p.query);
     if (p.domain && p.domain !== "all") cands = cands.filter((c) => c.domain === p.domain);
     const current = this._pickerCurrentValue();
@@ -4963,6 +5016,9 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       return;
     }
     this._stageEnt(p.kind, p.gi, p.ri, p.addr, p.t, id);
+    // v0.22.0: smart default — a string-state sensor on the untouched
+    // numeric-default condition (compare+gt) flips to state+eq (decision C).
+    this._applySmartDefault(p.kind, p.gi, p.ri, p.addr, p.t);
     this._pushRecent(id);
     this._manualEnt = null;
     this._markDirty();
