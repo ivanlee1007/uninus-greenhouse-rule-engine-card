@@ -61,6 +61,7 @@ import {
   normalizeCardConfig,
   parseClaimConflict,
   parseDataLines,
+  replaceImportGate, REPLACE_CONFIRM_TOKEN,
   resetActionDataForKind,
   ruleBaseline,
   ruleDirtyJson,
@@ -503,6 +504,9 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     // v0.12.1: sticky paste-box content — the preview re-render must not
     // wipe what the user pasted (warnings often ask for a fix-and-retry).
     this._ioPasteText = "";
+    // v0.24.0: typed REPLACE confirmation for replace imports (mirrors the
+    // restore flow); reset on mode switch / cancel / success.
+    this._ioReplaceConfirm = "";
     this._ioThresholdMode = "referenced"; // "all" | "referenced" | "none"
     this._picker = null; // {kind, gi, ri, j, t, query, domain}
     this._manualEnt = null; // field key currently in manual entity_id input mode
@@ -3119,11 +3123,22 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         html += `<div class="err">部分匯入檔以「替換」匯入將刪除檔案未包含的群組／門檻值；建議改用「合併」。</div>`;
       }
       (imp.warnings || []).forEach((w) => (html += `<div class="err">警告：${esc(w)}</div>`));
+      // v0.24.0: replace is one-click destructive — show the overwrite count
+      // and require the typed REPLACE token (mirrors the restore flow);
+      // merge (routine upsert) needs neither.
+      const gate = replaceImportGate(imp.mode, this._ioReplaceConfirm);
+      if (gate.requires) {
+        const curG = (this._staged.groups || []).length;
+        const curT = (this._staged.thresholds || []).length;
+        html += `<div class="err">替換將以這份 envelope 覆蓋整個引擎：目前 ${curG} 個群組・${curT} 個門檻值將被取代（實體群組與紀錄保留）。此操作無法復原。</div>`;
+        html += `<div class="row"><span class="muted">輸入 <b>${REPLACE_CONFIRM_TOKEN}</b> 以確認替換匯入：</span>` +
+          `<input type="text" data-act="io-replace-confirm" value="${esc(this._ioReplaceConfirm)}" placeholder="${REPLACE_CONFIRM_TOKEN}" autocomplete="off" style="width:130px"></div>`;
+      }
       html += `<div class="row"><span class="muted">匯入方式</span>`;
       for (const [key, label] of [["replace", "替換整份"], ["merge", "合併（依 id 新增或覆蓋）"]]) {
         html += `<label class="ck"><input type="radio" name="io-mode" data-act="io-mode" value="${key}"${(imp.mode || "replace") === key ? " checked" : ""}>${label}</label>`;
       }
-      html += `<span style="flex:1"></span><button data-act="io-import" class="btn">確認匯入（${(imp.mode || "replace") === "merge" ? "合併" : "替換"}）</button><button data-act="io-cancel" class="btn sec">取消</button></div>`;
+      html += `<span style="flex:1"></span><button data-act="io-import" class="btn"${gate.ok ? "" : " disabled"}>確認匯入（${(imp.mode || "replace") === "merge" ? "合併" : "替換"}）</button><button data-act="io-cancel" class="btn sec">取消</button></div>`;
     }
     html += `</div>`;
     return html;
@@ -3238,6 +3253,9 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     const imp = this._ioImport;
     const entryId = this._entryId;
     if (!imp || !imp.bundle || !entryId || !this._hass) return;
+    // v0.24.0: defense in depth — the confirm button is already disabled
+    // until the typed token matches; never send an unconfirmed replace.
+    if (!replaceImportGate(imp.mode, this._ioReplaceConfirm).ok) return;
     try {
       await this._hass.connection.sendMessagePromise({
         type: D + "engine_import", entry_id: entryId, payload: imp.bundle,
@@ -3247,6 +3265,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       this._ioImport = null;
       this._ioOpen = false;
       this._ioPasteText = ""; // v0.12.1: successful import clears the box
+      this._ioReplaceConfirm = ""; // v0.24.0: typed token resets with the flow
       await this._loadState();
       this._notice = mode === "merge"
         ? `已合併匯入：${imp.groups} 群組・${imp.thresholds} 門檻值（依 id 新增或覆蓋，其餘保留）。`
@@ -4402,7 +4421,20 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         case "io-mode":
           node.addEventListener("change", () => {
             if (this._ioImport) this._ioImport.mode = node.value;
+            this._ioReplaceConfirm = ""; // v0.24.0: mode switch restarts the gate
             this._render();
+          });
+          break;
+        case "io-replace-confirm":
+          // v0.24.0: targeted button update only — a full re-render would
+          // destroy the input's focus mid-typing (card discipline).
+          node.addEventListener("input", () => {
+            this._ioReplaceConfirm = node.value;
+            const btn = this._el.querySelector('[data-act="io-import"]');
+            if (btn) {
+              btn.disabled = !replaceImportGate(
+                this._ioImport && this._ioImport.mode, this._ioReplaceConfirm).ok;
+            }
           });
           break;
         case "io-export":
@@ -4421,7 +4453,11 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           node.addEventListener("click", () => this._importBundle());
           break;
         case "io-cancel":
-          node.addEventListener("click", () => { this._ioImport = null; this._render(); });
+          node.addEventListener("click", () => {
+            this._ioImport = null;
+            this._ioReplaceConfirm = ""; // v0.24.0
+            this._render();
+          });
           break;
         case "io-paste-go":
           // v0.12.0: paste-based import preview — same flow as the file

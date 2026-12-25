@@ -768,6 +768,18 @@ export function ruleFromJson(rule, text) {
   return {ok: true, rule: fresh};
 }
 
+/** v0.24.0: replace-import confirmation gate — mirrors the restore flow's
+ *  typed token. 「替換整份」makes the envelope the whole engine (one-click
+ *  destructive; production incident 2026-12-25), so replace requires typing
+ *  REPLACE before the confirm button enables; merge (routine upsert) needs
+ *  no confirmation. Exact match, case-sensitive, no trimming — same rule
+ *  as restore's RESTORE. */
+export const REPLACE_CONFIRM_TOKEN = "REPLACE";
+export function replaceImportGate(mode, confirmText) {
+  const requires = (mode || "replace") === "replace";
+  return {requires, ok: !requires || String(confirmText ?? "") === REPLACE_CONFIRM_TOKEN};
+}
+
 /** WS group payload (groups_list row, incl. runtime/matched maps) → editor row. */
 export function groupFromWs(raw) {
   const g = raw && typeof raw === "object" ? raw : {};

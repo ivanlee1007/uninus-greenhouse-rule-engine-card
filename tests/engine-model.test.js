@@ -20,7 +20,7 @@ import {
   fmtDemand, demandMemberText,
   templateSkeleton, templateToGroup, groupsReferencingSensor, thresholdUsage,
   parseDataLines, formatDataLines, parseClaimConflict, resetActionDataForKind,
-  ruleToJsonText, ruleFromJson,
+  ruleToJsonText, ruleFromJson, replaceImportGate, REPLACE_CONFIRM_TOKEN,
   condAtPath, condParentAt, insertCondAt, removeCondAt, effectiveAutoSaveDelay,
   moveCondAt, canMoveCondTo, condSubtreeGroupRelDepth,
   svcCatalog, svcFlat, svcFind, svcCandidates, svcDomainChips, svcRowSub,
@@ -1955,4 +1955,17 @@ test("fmtHit/fmtSnapshot: attribute lines", () => {
   assert.ok(line.includes("（現值 30）✓"));
   const hit = { rule: "R", lane: "level", would_execute: true, actionable: true, conditions: [snap] };
   assert.ok(fmtHit(hit).includes("position lt"), fmtHit(hit));
+});
+
+test("v0.24.0 replaceImportGate: replace requires the typed REPLACE token", () => {
+  // replace：需要確認；精確打字 REPLACE 後按鈕才可用
+  assert.deepEqual(replaceImportGate("replace", ""), { requires: true, ok: false });
+  assert.deepEqual(replaceImportGate("replace", "REPLACE"), { requires: true, ok: true });
+  assert.deepEqual(replaceImportGate("replace", "replace"), { requires: true, ok: false }); // 大小寫敏感（與 RESTORE 同規則）
+  assert.deepEqual(replaceImportGate("replace", " REPLACE"), { requires: true, ok: false }); // 不修剪空白
+  // merge：例行 upsert，免確認
+  assert.deepEqual(replaceImportGate("merge", ""), { requires: false, ok: true });
+  // mode 缺值：視為 replace（與卡片渲染預設一致）
+  assert.deepEqual(replaceImportGate(undefined, ""), { requires: true, ok: false });
+  assert.equal(REPLACE_CONFIRM_TOKEN, "REPLACE");
 });
