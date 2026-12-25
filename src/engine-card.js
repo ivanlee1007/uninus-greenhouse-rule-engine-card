@@ -62,6 +62,7 @@ import {
   parseClaimConflict,
   parseDataLines,
   replaceImportGate, REPLACE_CONFIRM_TOKEN,
+  opLabel, fmtOpUser, opIsError, fmtOpDetail,
   resetActionDataForKind,
   ruleBaseline,
   ruleDirtyJson,
@@ -90,6 +91,9 @@ import {
 
 const DOM = "uninus_greenhouse_rule_engine";
 const D = DOM + "/";
+// v0.25.0: card version sent with every mutating WS call — the engine's
+// operation-audit ring records which card UI version performed an action.
+const CARD_VERSION = typeof __CARD_VERSION__ !== "undefined" ? String(__CARD_VERSION__) : "";
 // Personal entity-display preference (ID annotation / state badge toggles).
 // Site-wide defaults come from card config; whatever the user toggles here
 // wins for this browser until cleared.
@@ -494,6 +498,8 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._q = "";
     this._fstate = "all";
     this._records = [];
+    this._ops = []; // v0.25.0: operation-audit ring (newest first)
+    this._opsShown = 20;
     this._demands = [];
     this._recFilter = "all";
     this._faultEntities = {};
@@ -616,7 +622,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._loading = true;
     this._render();
     try {
-      const [gl, recRes, regRes, demRes, egRes, shRes] = await Promise.all([
+      const [gl, recRes, regRes, demRes, egRes, shRes, opsRes] = await Promise.all([
         this._hass.connection.sendMessagePromise({ type: D + "groups_list", entry_id: entryId }),
         this._hass.connection
           .sendMessagePromise({ type: D + "records_list", entry_id: entryId, limit: 100 })
@@ -637,9 +643,15 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         this._hass.connection
           .sendMessagePromise({ type: D + "storage_health", entry_id: entryId })
           .catch(() => null),
+        // Operation audit (backend v0.11.0): pre-v0.11 backends lack the
+        // command — the catch keeps the card usable (empty audit section).
+        this._hass.connection
+          .sendMessagePromise({ type: D + "ops_list", entry_id: entryId, limit: 500 })
+          .catch(() => ({ ops: [] })),
       ]);
       this._storageHealth = shRes || null;
       this._records = recRes.records || [];
+      this._ops = (opsRes && opsRes.ops) || []; // v0.25.0
       this._demands = demRes.demands || [];
       this._staged = {
         groups: (gl.groups || []).map(groupFromWs),
@@ -785,27 +797,32 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         await this._hass.connection.sendMessagePromise({
           type: D + "entity_group_save",
           entry_id: entryId,
+          card_version: CARD_VERSION,
           ...entityGroupToSave(g),
         });
       }
       await this._hass.connection.sendMessagePromise({
         type: D + "thresholds_save",
         entry_id: entryId,
+        card_version: CARD_VERSION,
         thresholds: this._staged.thresholds.map(thresholdToSave),
       });
       for (const gid of this._deletedGroups) {
         await this._hass.connection.sendMessagePromise({
           type: D + "group_delete", entry_id: entryId, group_id: gid,
+          card_version: CARD_VERSION,
         });
       }
       for (const gid of this._deletedEntityGroups) {
         await this._hass.connection.sendMessagePromise({
           type: D + "entity_group_delete", entry_id: entryId, group_id: gid,
+          card_version: CARD_VERSION,
         });
       }
       for (const g of this._staged.groups) {
         await this._hass.connection.sendMessagePromise({
           type: D + "group_save", entry_id: entryId, group: groupToSave(g),
+          card_version: CARD_VERSION,
         });
       }
       this._validation = [];
@@ -1392,6 +1409,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       const res = await this._hass.connection.sendMessagePromise({
         type: D + "rule_test_fire",
         entry_id: entryId,
+        card_version: CARD_VERSION,
         rule_id: r.id,
       });
       if (this._fire !== f) return; // closed/replaced while in flight
@@ -1538,6 +1556,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     try {
       await this._hass.connection.sendMessagePromise({
         type: D + "demand_rearm", entry_id: entryId, target, armed,
+        card_version: CARD_VERSION,
       });
     } catch (e) {
       this._notice = "武裝／解除武裝失敗：" + ((e && e.message) || String(e));
@@ -2948,7 +2967,44 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
   // ------------------------------------------------------------- 匯出／匯入
   _renderDataTab() {
     // v0.9.0: 資料 tab — export/import + backup + restore sections.
-    return this._renderIoPanel() + this._renderBackupPanel() + this._renderRestorePanel();
+    // v0.25.0: + operation audit (the engine's ops ring, read-only).
+    return this._renderIoPanel() + this._renderBackupPanel() +
+      this._renderRestorePanel() + this._renderAuditPanel();
+  }
+
+  _renderAuditPanel() {
+    // v0.25.0: operation audit — every state-changing WS operation the
+    // engine recorded (who/when/what/result, including refused attempts).
+    // Read-only; the ring lives engine-side (500 entries, survives
+    // replace-import, rides backups; restore rewinds it to the backup).
+    const ops = this._ops || [];
+    const shown = ops.slice(0, this._opsShown || 20);
+    let html = `<div class="sec"><h3>操作稽核</h3>`;
+    html += `<div class="row"><span class="muted">記錄每一次狀態變更的 WS 操作（含被拒絕的嘗試）——只讀、最新優先；環容量 500，替換匯入與備份還原皆保留。</span></div>`;
+    if (!ops.length) {
+      html += `<div class="row"><span class="muted">（尚無操作紀錄——v0.11.0 起的操作會進入此環；自備份還原會回到備份時點。）</span></div>`;
+    } else {
+      html += `<table class="ft"><thead><tr><th>時間</th><th>操作者</th><th>操作</th><th>結果</th><th>摘要</th><th>版本</th></tr></thead><tbody>`;
+      shown.forEach((r) => {
+        const isErr = opIsError(r);
+        html += `<tr>
+          <td class="audit" title="${esc(fmtDate(r.ts, true))}">${esc(fmtDate(r.ts))} ${esc(this._fmtClock(r.ts))}</td>
+          <td class="audit">${esc(fmtOpUser(r))}</td>
+          <td>${esc(opLabel(r.op))}</td>
+          <td>${isErr ? `<span class="badge stop" title="${esc(String(r.error || ""))}">失敗：${esc(String(r.error || "?"))}</span>` : `<span class="badge open">成功</span>`}</td>
+          <td class="audit">${esc(fmtOpDetail(r, (this._staged && this._staged.thresholds) || [])) || "—"}</td>
+          <td class="muted">${esc(String(r.card_version || "")) || "—"}</td>
+        </tr>`;
+      });
+      html += `</tbody></table>`;
+      html += `<div class="row"><span class="count">${shown.length} / ${ops.length} 筆</span>`;
+      if (ops.length > shown.length) {
+        html += `<button data-act="ops-more" class="btn sec">顯示更多（剩 ${ops.length - shown.length} 筆）</button>`;
+      }
+      html += `<button data-act="ops-refresh" class="btn sec">重新整理</button></div>`;
+    }
+    html += `</div>`;
+    return html;
   }
 
   _renderRestorePanel() {
@@ -3259,6 +3315,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     try {
       await this._hass.connection.sendMessagePromise({
         type: D + "engine_import", entry_id: entryId, payload: imp.bundle,
+        card_version: CARD_VERSION,
         mode: imp.mode || "replace",
       });
       const mode = imp.mode || "replace";
@@ -3647,6 +3704,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
             try {
               const res = await this._hass.connection.sendMessagePromise({
                 type: D + "backup_now", entry_id: entryId,
+                card_version: CARD_VERSION,
               });
               if (res && res.ok) {
                 this._notice = `已立即備份：${String(res.path || "").split(/[\\/]/).pop()}。`;
@@ -3760,6 +3818,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
               const res = await this._hass.connection.sendMessagePromise({
                 type: D + "engine_restore",
                 entry_id: this._entryId,
+                card_version: CARD_VERSION,
                 payload: this._restoreFile,
               });
               this._notice = `已還原：${res.groups} 個群組・${res.thresholds} 個門檻值・${res.entity_groups} 個實體群組。`;
@@ -4456,6 +4515,25 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           node.addEventListener("click", () => {
             this._ioImport = null;
             this._ioReplaceConfirm = ""; // v0.24.0
+            this._render();
+          });
+          break;
+        case "ops-more":
+          node.addEventListener("click", () => {
+            this._opsShown = (this._opsShown || 20) + 50; // v0.25.0
+            this._render();
+          });
+          break;
+        case "ops-refresh":
+          node.addEventListener("click", async () => {
+            try {
+              const res = await this._hass.connection.sendMessagePromise({
+                type: D + "ops_list", entry_id: this._entryId, limit: 500,
+              });
+              this._ops = (res && res.ops) || [];
+            } catch (e) {
+              /* keep the stale list when the fetch fails */
+            }
             this._render();
           });
           break;

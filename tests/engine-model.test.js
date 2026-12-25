@@ -21,6 +21,7 @@ import {
   templateSkeleton, templateToGroup, groupsReferencingSensor, thresholdUsage,
   parseDataLines, formatDataLines, parseClaimConflict, resetActionDataForKind,
   ruleToJsonText, ruleFromJson, replaceImportGate, REPLACE_CONFIRM_TOKEN,
+  opLabel, fmtOpUser, opIsError, fmtOpDetail,
   condAtPath, condParentAt, insertCondAt, removeCondAt, effectiveAutoSaveDelay,
   moveCondAt, canMoveCondTo, condSubtreeGroupRelDepth,
   svcCatalog, svcFlat, svcFind, svcCandidates, svcDomainChips, svcRowSub,
@@ -1968,4 +1969,79 @@ test("v0.24.0 replaceImportGate: replace requires the typed REPLACE token", () =
   // mode 缺值：視為 replace（與卡片渲染預設一致）
   assert.deepEqual(replaceImportGate(undefined, ""), { requires: true, ok: false });
   assert.equal(REPLACE_CONFIRM_TOKEN, "REPLACE");
+});
+
+test("v0.25.0 operation-audit helpers: labels, user, result, detail summaries", () => {
+  // 操作標籤（未知操作退回原名）
+  assert.equal(opLabel("engine_import"), "匯入");
+  assert.equal(opLabel("rule_test_fire"), "實測");
+  assert.equal(opLabel("future_op"), "future_op");
+  // 操作者顯示：名稱 → id → 破折號
+  assert.equal(fmtOpUser({ user_name: "ivan", user_id: "u1" }), "ivan");
+  assert.equal(fmtOpUser({ user_id: "u1" }), "u1");
+  assert.equal(fmtOpUser({}), "—");
+  assert.equal(fmtOpUser(null), "—");
+  // 結果偵測（缺 result 視為非 ok）
+  assert.equal(opIsError({ result: "error", error: "claim_conflict" }), true);
+  assert.equal(opIsError({ result: "ok" }), false);
+  assert.equal(opIsError({}), true);
+  assert.equal(opIsError(null), true);
+  // 摘要：匯入／還原
+  assert.equal(
+    fmtOpDetail({ op: "engine_import", detail: { mode: "replace", groups: 2, rules: 8, thresholds: 0 } }),
+    "替換・2 群組・8 規則・0 門檻");
+  assert.equal(
+    fmtOpDetail({ op: "engine_import", detail: { mode: "merge", groups: 1, rules: 2, thresholds: 0 } }),
+    "合併・1 群組・2 規則・0 門檻");
+  assert.equal(
+    fmtOpDetail({ op: "engine_restore", detail: { groups: 22, thresholds: 14, entity_groups: 3, records: 200 } }),
+    "22 群組・14 門檻・3 實體群組・200 筆紀錄");
+  // 摘要：群組／實體群組儲存與刪除
+  assert.equal(
+    fmtOpDetail({ op: "group_save", detail: { name: "外遮陰", rules: 4, new: false, group_id: "g1" } }),
+    "外遮陰・4 規則・g1");
+  assert.equal(
+    fmtOpDetail({ op: "group_save", detail: { name: "測試群組", rules: 1, new: true, group_id: "g2" } }),
+    "測試群組・1 規則・新群組・g2");
+  assert.equal(
+    fmtOpDetail({ op: "entity_group_save", detail: { group_id: "eg1", name: "全部上捲揚", members: 7 } }),
+    "全部上捲揚・7 成員・eg1");
+  assert.equal(fmtOpDetail({ op: "group_delete", detail: { group_id: "g1" } }), "g1");
+  assert.equal(fmtOpDetail({ op: "entity_group_delete", detail: { group_id: "eg1" } }), "eg1");
+  // 摘要：群組開關（null 旗標跳過）
+  assert.equal(
+    fmtOpDetail({ op: "group_set", detail: { group_id: "g1", enabled: null, auto_master: false } }),
+    "g1・自動控制關");
+  assert.equal(
+    fmtOpDetail({ op: "group_set", detail: { group_id: "g1", enabled: true, auto_master: null } }),
+    "g1・啟用");
+  // 摘要：門檻（有名稱解析、無名稱退 id）
+  assert.equal(
+    fmtOpDetail({ op: "thresholds_save", detail: { count: 14 } }),
+    "14 筆門檻");
+  assert.equal(
+    fmtOpDetail({ op: "thresholds_set_value", detail: { threshold_id: "t1", value: 25000 } },
+      [{ id: "t1", name: "展開門檻" }]),
+    "展開門檻 → 25000");
+  assert.equal(
+    fmtOpDetail({ op: "thresholds_set_value", detail: { threshold_id: "t9", value: 5 } }, []),
+    "t9 → 5");
+  // 摘要：共用需求／實測／備份
+  assert.equal(
+    fmtOpDetail({ op: "demand_rearm", detail: { target: "switch.pump", armed: true } }),
+    "switch.pump・武裝");
+  assert.equal(
+    fmtOpDetail({ op: "demand_rearm", detail: { target: "switch.pump", armed: false } }),
+    "switch.pump・解除武裝");
+  assert.equal(fmtOpDetail({ op: "rule_test_fire", detail: { rule_id: "r1" } }), "r1");
+  assert.equal(
+    fmtOpDetail({ op: "backup_now", detail: { written: true, kept: 5 } }),
+    "已寫入（保留 5）");
+  assert.equal(
+    fmtOpDetail({ op: "backup_now", detail: { written: false, reason: "degraded" } }),
+    "跳過（降級）");
+  // 空 detail 與未知操作（k=v 有界退回）
+  assert.equal(fmtOpDetail({ op: "storage_reset", detail: {} }), "");
+  assert.equal(fmtOpDetail({ op: "future_op", detail: { a: 1 } }), "a=1");
+  assert.equal(fmtOpDetail(null), "");
 });

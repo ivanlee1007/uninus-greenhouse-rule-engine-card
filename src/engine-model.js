@@ -780,6 +780,84 @@ export function replaceImportGate(mode, confirmText) {
   return {requires, ok: !requires || String(confirmText ?? "") === REPLACE_CONFIRM_TOKEN};
 }
 
+/** v0.25.0: operation-audit display helpers — the 資料 tab 操作稽核 section
+ *  renders the engine's ops ring (who did what, when, with what result;
+ *  rows arrive newest-first from `ops_list`). Pure formatting only. */
+export const AUDIT_OP_LABELS = {
+  group_save: "群組儲存",
+  group_delete: "群組刪除",
+  entity_group_save: "實體群組儲存",
+  entity_group_delete: "實體群組刪除",
+  group_set: "群組開關",
+  thresholds_save: "門檻值儲存",
+  thresholds_set_value: "門檻值變更",
+  engine_import: "匯入",
+  engine_restore: "還原",
+  storage_reset: "儲存降級重置",
+  demand_rearm: "共用需求武裝",
+  rule_test_fire: "實測",
+  backup_now: "立即備份",
+};
+
+export function opLabel(op) {
+  return AUDIT_OP_LABELS[op] || String(op || "?");
+}
+
+export function fmtOpUser(rec) {
+  const r = rec || {};
+  return String(r.user_name || r.user_id || "—");
+}
+
+export function opIsError(rec) {
+  return String((rec || {}).result || "") !== "ok";
+}
+
+/** One-line bounded summary of an audit entry's detail. `thresholds`
+ *  (staged rows) resolves threshold ids to display names when present.
+ *  Unknown ops fall back to `k=v` pairs — bounded by the engine's own
+ *  detail discipline (counts, names, ids; never full rule JSON). */
+export function fmtOpDetail(rec, thresholds) {
+  const r = rec || {};
+  const d = r.detail && typeof r.detail === "object" ? r.detail : {};
+  const op = String(r.op || "");
+  const parts = [];
+  if (op === "engine_import") {
+    parts.push(d.mode === "merge" ? "合併" : "替換");
+    parts.push(`${d.groups ?? 0} 群組・${d.rules ?? 0} 規則・${d.thresholds ?? 0} 門檻`);
+  } else if (op === "engine_restore") {
+    parts.push(`${d.groups ?? 0} 群組・${d.thresholds ?? 0} 門檻・${d.entity_groups ?? 0} 實體群組・${d.records ?? 0} 筆紀錄`);
+  } else if (op === "group_save" || op === "entity_group_save") {
+    if (d.name) parts.push(String(d.name));
+    if (d.rules !== undefined) parts.push(`${d.rules} 規則`);
+    if (d.members !== undefined) parts.push(`${d.members} 成員`);
+    if (d.new) parts.push("新群組");
+    if (d.group_id) parts.push(String(d.group_id));
+  } else if (op === "group_delete" || op === "entity_group_delete") {
+    if (d.name) parts.push(String(d.name));
+    if (d.group_id) parts.push(String(d.group_id));
+  } else if (op === "group_set") {
+    if (d.group_id) parts.push(String(d.group_id));
+    if (d.enabled !== undefined && d.enabled !== null) parts.push(d.enabled ? "啟用" : "停用");
+    if (d.auto_master !== undefined && d.auto_master !== null) parts.push(d.auto_master ? "自動控制開" : "自動控制關");
+  } else if (op === "thresholds_save") {
+    parts.push(`${d.count ?? 0} 筆門檻`);
+  } else if (op === "thresholds_set_value") {
+    const row = (thresholds || []).find((t) => t && t.id === d.threshold_id);
+    const label = row && row.name ? String(row.name) : String(d.threshold_id || "");
+    parts.push(label ? `${label} → ${d.value ?? ""}` : `→ ${d.value ?? ""}`);
+  } else if (op === "demand_rearm") {
+    if (d.target) parts.push(String(d.target));
+    parts.push(d.armed ? "武裝" : "解除武裝");
+  } else if (op === "rule_test_fire") {
+    if (d.rule_id) parts.push(String(d.rule_id));
+  } else if (op === "backup_now") {
+    parts.push(d.written ? `已寫入（保留 ${d.kept ?? 0}）` : "跳過（降級）");
+  } else {
+    for (const [k, v] of Object.entries(d)) parts.push(`${k}=${v}`);
+  }
+  return parts.filter((p) => p !== "" && p !== undefined && p !== null).join("・");
+}
+
 /** WS group payload (groups_list row, incl. runtime/matched maps) → editor row. */
 export function groupFromWs(raw) {
   const g = raw && typeof raw === "object" ? raw : {};
