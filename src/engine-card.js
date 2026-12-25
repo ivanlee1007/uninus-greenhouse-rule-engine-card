@@ -20,6 +20,7 @@ import {
   CONDITION_LABELS,
   DEFAULT_COOLDOWN,
   EDGE_DIRECTIONS,
+  LANE_LABELS,
   LOGIC_LABELS,
   OPS,
   OP_LABELS,
@@ -39,9 +40,14 @@ import {
   emptyRule,
   emptyStateCondition,
   emptyThreshold,
+  fireActionWhat,
+  fireDelayRemainSec,
+  fireElapsedSec,
   fmtActionStatus,
   fmtCutoff,
   fmtDate,
+  fmtFireStepDetail,
+  fmtFireStepStatus,
   fmtHit,
   fmtSnapshot,
   formatDataLines,
@@ -56,6 +62,8 @@ import {
   parseClaimConflict,
   parseDataLines,
   resetActionDataForKind,
+  ruleBaseline,
+  ruleDirtyJson,
   ruleFromJson,
   ruleFromWs,
   ruleToJsonText,
@@ -338,6 +346,60 @@ const STYLES = `
   .ep-row.svc .ep-n { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; }
   .ep-stb.dim { opacity: .6; }
   .ep-stb.resp { color: #e6c17a; border-color: #7a5c1d; }
+  /* v0.20.0: per-rule 測試/實測 — mode-row buttons, transient panels
+     (in-card → .rc prefix) and the confirm dialog (appended to the
+     shadowRoot OUTSIDE .rc → NO prefix; the v0.4.0 popup lesson). */
+  .rc .btn.amber { background: #b58900; color: #fff; border: 0; font-weight: 600; }
+  .rc .tf-dirty-hint { color: #b58900; font-size: 12px; white-space: nowrap; }
+  .rc .tf-panel { border: 1px solid var(--divider-color, #4a505c); border-left: 3px solid var(--primary-color, #6db3f2); border-radius: 6px; margin: 8px 0 2px; background: color-mix(in srgb, var(--primary-color, #6db3f2) 4%, var(--card-background-color, #1c222b)); overflow: hidden; }
+  .rc .tf-panel.fire { border-left-color: #b58900; }
+  .rc .tf-h { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 7px 10px; border-bottom: 1px solid var(--divider-color, #4a505c); }
+  .rc .tf-h .t { font-weight: 600; font-size: 13px; }
+  .rc .tf-h .sp { flex: 1; }
+  .rc .tf-h .ts { color: var(--secondary-text-color, #9aa0a6); font-size: 11.5px; }
+  .rc .tf-x { border: 0; background: transparent; color: var(--secondary-text-color, #9aa0a6); cursor: pointer; font-size: 15px; line-height: 1; padding: 2px 4px; }
+  .rc .tf-x:hover { color: #ff9d9d; }
+  .rc .tf-badges { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px 2px; }
+  .rc .tf-bdg { border-radius: 10px; padding: 1px 10px; font-size: 12px; font-weight: 600; border: 1px solid; }
+  .rc .tf-bdg.hit { color: #93d69a; border-color: #2e7d32; }
+  .rc .tf-bdg.miss { color: var(--secondary-text-color, #9aa0a6); border-color: var(--divider-color, #4a505c); }
+  .rc .tf-bdg.exec { color: var(--primary-color, #6db3f2); border-color: var(--primary-color, #6db3f2); }
+  .rc .tf-bdg.noexec { color: #b58900; border-color: #b58900; }
+  .rc .tf-bdg.ctx { color: var(--secondary-text-color, #9aa0a6); border-color: var(--divider-color, #4a505c); font-weight: 400; }
+  .rc .tf-bdg.running { color: #6db3f2; border-color: #2f5d8a; }
+  .rc .tf-bdg.done { color: var(--secondary-text-color, #9aa0a6); border-color: var(--divider-color, #4a505c); }
+  .rc .tf-body { padding: 4px 10px 8px; }
+  .rc .tf-kv { display: flex; gap: 6px; flex-wrap: wrap; align-items: baseline; padding: 3px 0; font-size: 13px; }
+  .rc .tf-kv .k { color: var(--secondary-text-color, #9aa0a6); font-size: 12px; min-width: 88px; flex: none; }
+  .rc .tf-step { display: flex; gap: 8px; align-items: baseline; padding: 5px 0; border-bottom: 1px dashed var(--divider-color, #2c313a); font-size: 13px; flex-wrap: wrap; }
+  .rc .tf-step:last-child { border-bottom: 0; }
+  .rc .tf-step .no { color: var(--secondary-text-color, #9aa0a6); font-size: 11.5px; flex: none; min-width: 20px; }
+  .rc .tf-step .what { flex: 1; min-width: 200px; }
+  .rc .tf-step .st { white-space: nowrap; font-size: 12.5px; }
+  .rc .tf-step .detail { flex-basis: 100%; color: var(--secondary-text-color, #9aa0a6); font-size: 12px; padding-left: 28px; }
+  .rc .tf-foot { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 7px 10px; border-top: 1px solid var(--divider-color, #4a505c); color: var(--secondary-text-color, #9aa0a6); font-size: 11.5px; }
+  .rc .tf-foot .sp { flex: 1; }
+  .rc .tf-mark-ok { color: #93d69a; font-weight: 700; }
+  .rc .tf-mark-fail { color: #ff9d9d; font-weight: 700; }
+  .rc .tf-mark-skip { color: var(--secondary-text-color, #9aa0a6); font-weight: 700; }
+  .rc .tf-mark-run { color: #6db3f2; font-weight: 700; }
+  .rc .tf-code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12.5px; }
+  .rc .tf-spin { display: inline-block; animation: tf-spin 1s linear infinite; }
+  @keyframes tf-spin { to { transform: rotate(360deg); } }
+  .tfm-backdrop { position: fixed; inset: 0; z-index: 1000; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; padding: 16px; }
+  .tfm { width: 460px; max-width: 100%; background: var(--card-background-color, #1c222b); color: var(--primary-text-color, #e8eaed); border: 1px solid var(--divider-color, #4a505c); border-radius: 10px; box-shadow: 0 12px 32px rgba(0,0,0,.4); overflow: hidden; }
+  .tfm-h { padding: 12px 16px 4px; font-size: 15px; font-weight: 700; }
+  .tfm-b { padding: 6px 16px 12px; font-size: 13px; }
+  .tfm-b .warn-line { color: #b58900; font-weight: 600; margin: 2px 0 8px; }
+  .tfm-b ul { margin: 6px 0; padding-left: 20px; }
+  .tfm-b li { margin: 3px 0; }
+  .tfm-b .note { color: var(--secondary-text-color, #9aa0a6); font-size: 12px; margin-top: 8px; }
+  .tfm-b .muted { opacity: .72; font-size: 12px; }
+  .tfm-f { display: flex; gap: 8px; justify-content: flex-end; padding: 10px 16px; border-top: 1px solid var(--divider-color, #4a505c); }
+  .tfm .btn { background: var(--primary-color, #03a9f4); color: #fff; border: 0; border-radius: 6px; padding: 6px 16px; cursor: pointer; font-size: 13px; font-weight: 600; }
+  .tfm .btn.sec { background: transparent; color: var(--primary-text-color, #e8eaed); border: 1px solid var(--divider-color, #4a505c); font-weight: 400; }
+  .tfm .btn.amber { background: #b58900; }
+  .tfm .tf-code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12.5px; }
 `;
 
 const TABS = [
@@ -407,6 +469,20 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     } catch { /* storage blocked (private mode etc.) */ }
     this._testHits = null;
     this._hitIds = null;
+    // v0.20.0: per-rule 測試/實測 state — per-rule baselines (decision ③),
+    // the transient dry-run panel, the live test-fire session, and the
+    // confirm-dialog DOM. All in-memory only (decision ②).
+    this._ruleBaselines = {};
+    // Group auto_master baselines: the 測試 verdict is computed by the
+    // engine against the SAVED group, so the ctx badge must not show a
+    // different (staged, unsaved) auto_master — a group toggle disables
+    // the buttons until saved, same spirit as decision ③.
+    this._groupAmBaselines = {};
+    this._dryPanel = null;
+    this._fire = null;
+    this._fireModal = null;
+    this._fireModalEsc = null;
+    this._tfBound = false;
     this._q = "";
     this._fstate = "all";
     this._records = [];
@@ -486,6 +562,10 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       this._resizeAbort.abort();
       this._resizeAbort = null;
     }
+    // v0.20.0: never leave test-fire polling or the confirm dialog
+    // behind when the card leaves the DOM.
+    this._fireStopTimers();
+    this._fireModalClose();
   }
 
   // ---------------------------------------------------------------- loading
@@ -575,6 +655,18 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       this._validation = [];
       this._showValidation = false;
       this._notice = "";
+      // v0.20.0: recapture the per-rule baselines from the fresh server
+      // state (decision ③) and reset the transient panels (decision ②).
+      // A fire session from a DIFFERENT entry dies here; a same-entry
+      // session survives a manual save so the live view isn't lost
+      // mid-dispatch (its timers are DOM-independent).
+      this._captureBaselines();
+      this._dryPanel = null;
+      if (this._fire && this._fire.entryId !== entryId) {
+        this._fireStopTimers();
+        this._fire = null;
+      }
+      this._fireModalClose();
     } catch (e) {
       this._notice = "載入失敗：" + (e && e.message ? e.message : String(e));
     }
@@ -818,6 +910,12 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         target._jsonText = openRuleOld._jsonText;
         target._jsonError = openRuleOld._jsonError;
       }
+      // v0.20.0: the silent save may have just assigned ids — recapture
+      // the baselines and flip the 測試/實測 buttons in place (the open
+      // editor's DOM is untouched by design, so this is a targeted
+      // refresh, same spirit as _updateSaveIndicator).
+      this._captureBaselines();
+      this._refreshTestBtns();
     } catch (e) {
       // quiet — the next manual save's _loadState() re-syncs everything
     }
@@ -844,6 +942,549 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       this._notice = "Dry-run 失敗：" + ((e && e.message) || String(e));
     }
     this._render();
+  }
+
+  // ------------------------------------------------- v0.20.0 測試／實測
+  // Per-rule 測試 (dry-run prediction through the EXISTING rules_test WS)
+  // and 實測 (one-shot REAL dispatch through rule_test_fire /
+  // rule_test_fire_status, engine v0.8.x). Decisions: ① the confirm
+  // dialog carries NO weather/door context ② results live ONLY in these
+  // transient in-memory panels — never the record ring ③ only SAVED,
+  // clean rules are testable (per-rule baselines) ④ both buttons exist.
+  // All tf-* clicks are delegated on .rc (panels patch their own
+  // innerHTML while polling — per-node binding would orphan them).
+  // Family convention: every dynamic value below passes through esc().
+
+  /** Rule id → {gi, ri, r, g} — immune to index drift (drag/reorder
+   *  between render and click). null when the rule is gone. */
+  _tfFindRule(ruleId) {
+    if (!ruleId) return null;
+    const groups = this._staged.groups || [];
+    for (let gi = 0; gi < groups.length; gi++) {
+      const rules = groups[gi].rules || [];
+      for (let ri = 0; ri < rules.length; ri++) {
+        if (rules[ri] && rules[ri].id === ruleId) {
+          return { gi, ri, r: rules[ri], g: groups[gi] };
+        }
+      }
+    }
+    return null;
+  }
+
+  /** Snapshot every saved rule's save payload — the baseline the
+   *  測試/實測 buttons key off (decision ③). Called after every server
+   *  sync (_loadState / _resyncQuiet). */
+  _captureBaselines() {
+    const map = {};
+    const amMap = {};
+    for (const g of this._staged.groups || []) {
+      if (g && g.id) amMap[g.id] = g.auto_master !== false;
+      for (const r of g.rules || []) {
+        if (r && r.id) map[r.id] = ruleBaseline(r);
+      }
+    }
+    this._ruleBaselines = map;
+    this._groupAmBaselines = amMap;
+  }
+
+  /** Group-context dirty: staged auto_master differs from the last
+   *  synced (saved) value → the engine would evaluate a different gate
+   *  than the badge shows. */
+  _tfGroupDirty(g) {
+    if (!g || !g.id) return false;
+    const base = this._groupAmBaselines[g.id];
+    return base !== undefined && base !== (g.auto_master !== false);
+  }
+
+  /** The mode-row 測試/實測 buttons (form AND JSON editors). Dirty or
+   *  id-less → both disabled with the amber hint (mockup behavior). */
+  _tfBtnsHtml(g, r) {
+    const ruleDirty = ruleDirtyJson(r, this._ruleBaselines[r.id || ""]);
+    const gDirty = this._tfGroupDirty(g);
+    const dirty = ruleDirty || gDirty;
+    const hint = !r.id
+      ? "⚠ 新規則尚未儲存——請先儲存再測試"
+      : gDirty
+        ? "⚠ 群組自動控制有未儲存變更——請先儲存再測試"
+        : "⚠ 有未儲存變更——請先儲存再測試";
+    const dis = dirty ? " disabled" : "";
+    const rid = esc(r.id || "");
+    return `<span data-tfbtns data-rule="${rid}" style="display:inline-flex;gap:6px;align-items:center">
+      <span class="tf-dirty-hint" data-tfhint${dirty ? "" : " style=\"display:none\""}>${hint}</span>
+      <button data-act="tf-dry" data-rule="${rid}" class="btn sec"${dis} title="預測：用即時狀態評估這條已儲存規則——永不驅動、不寫紀錄">測試</button>
+      <button data-act="tf-fire" data-rule="${rid}" class="btn amber"${dis} title="實測：真實執行這條已儲存規則的動作——設備會實際動作">實測</button>
+    </span>`;
+  }
+
+  /** Targeted button-zone refresh (no full re-render — same spirit as
+   *  _updateSaveIndicator): typing disables the buttons at once, the
+   *  silent auto-save re-enables them once the baseline recaptures. */
+  _refreshTestBtns() {
+    if (!this._el) return;
+    const zone = this._el.querySelector("[data-tfbtns]");
+    if (!zone) return;
+    // Resolve the rule the zone belongs to. Prefer data-rule; fall back
+    // to the OPEN rule by _seq — a brand-new rule's zone was rendered
+    // with data-rule="" before the server assigned its id, and the
+    // silent auto-save that assigns it does no re-render (v0.9.3).
+    let found = this._tfFindRule(zone.getAttribute("data-rule") || "");
+    if (!found) {
+      for (const g of this._staged.groups || []) {
+        for (let ri = 0; ri < (g.rules || []).length; ri++) {
+          if (g.rules[ri] && g.rules[ri]._seq === this._openRule) {
+            found = { g, ri, r: g.rules[ri] };
+            break;
+          }
+        }
+        if (found) break;
+      }
+    }
+    if (!found) return;
+    // Keep data-rule in sync so delegated clicks resolve the rule even
+    // after the silent save assigned its first id.
+    if (found.r.id) zone.setAttribute("data-rule", found.r.id);
+    const ruleDirty = ruleDirtyJson(found.r, this._ruleBaselines[found.r.id || ""]);
+    const gDirty = this._tfGroupDirty(found.g);
+    const dirty = ruleDirty || gDirty;
+    const hint = zone.querySelector("[data-tfhint]");
+    if (hint) {
+      hint.textContent = !found.r.id
+        ? "⚠ 新規則尚未儲存——請先儲存再測試"
+        : gDirty
+          ? "⚠ 群組自動控制有未儲存變更——請先儲存再測試"
+          : "⚠ 有未儲存變更——請先儲存再測試";
+      hint.style.display = dirty ? "" : "none";
+    }
+    zone.querySelectorAll("button").forEach((b) => { b.disabled = dirty; });
+  }
+
+  /** Panels anchored inside the editor (decision ②). Keyed by rule id —
+   *  a panel only ever shows in the rule it tested. */
+  _tfPanelsHtml(g, gi, r, ri) {
+    let html = "";
+    const dp = this._dryPanel;
+    if (dp && dp.ruleId === r.id) html += this._tfDryPanelHtml(g, gi, r, ri, dp);
+    const f = this._fire;
+    if (f && f.ruleId === r.id) html += this._tfFirePanelHtml(g, gi, r, ri, f);
+    return html;
+  }
+
+  /** 測試 panel — mockup panelDry. 命中/未命中 badges, per-condition
+   *  ✓/✗ lines with live values, the duration gate, the would-execute
+   *  verdict (with reasons), and the action preview. Never drives,
+   *  never writes records. */
+  _tfDryPanelHtml(g, gi, r, ri, dp) {
+    const hit = dp.hit; // serialize_hit | null (miss)
+    const thn = this._thrNames();
+    const lbl = (id) => this._entLabelPlain(id);
+    const eg = (gid) => this._egName(gid);
+    const d = new Date(dp.at);
+    const p2 = (n) => String(n).padStart(2, "0");
+    const ts = `${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
+    const lane = hit
+      ? hit.lane
+      : ((r.actions || []).some((a) => ACTUATION_KINDS.includes(a.kind))
+          ? "control" : "judgment");
+    let badges = hit
+      ? `<span class="tf-bdg hit">✓ 命中</span>` +
+        (hit.would_execute
+          ? `<span class="tf-bdg exec">會執行</span>`
+          : `<span class="tf-bdg noexec">不執行</span>`)
+      : `<span class="tf-bdg miss">✗ 未命中</span>`;
+    badges += `<span class="tf-bdg ctx">${esc(LANE_LABELS[lane] || lane)}軌・D5 ${this._actuation ? "開" : "關"}・自動控制 ${g.auto_master !== false ? "開" : "關"}</span>`;
+    let body = "";
+    if (hit) {
+      (hit.conditions || []).forEach((c, i) => {
+        // fmtSnapshot always ends with its ✓/✗ mark — split it off so the
+        // mark leads the line, colored, like the mockup.
+        const line = fmtSnapshot(c, thn, lbl);
+        const mark = line.slice(-1);
+        const text = line.slice(0, -1);
+        const cls = c.matched ? "tf-mark-ok" : "tf-mark-fail";
+        body += `<div class="tf-kv"><span class="k">${i === 0 ? "條件明細" : ""}</span><span><span class="${cls}">${mark}</span> ${esc(text)}</span></div>`;
+      });
+      const dur = Number(r.duration_seconds) || 0;
+      if (dur > 0) {
+        body += `<div class="tf-kv"><span class="k">持續 ${dur} 秒</span><span>${hit.qualified
+          ? `<span class="tf-mark-ok">✓</span> 已符合持續閘`
+          : `<span class="tf-mark-fail">✗</span> 未符合——條件需連續成立 ${dur} 秒`}</span></div>`;
+      }
+      if (!hit.would_execute) {
+        // Design note: the verdict comes with its reasons.
+        const reasons = [];
+        if (hit.shadowed) reasons.push("已被先手規則遮蔽（控制軌防火牆）");
+        if (!hit.qualified) reasons.push("持續閘未達");
+        if (!hit.cooldown_ok) reasons.push("cooldown 抑制中");
+        if (lane === "control" && !this._actuation) reasons.push("D5 關閉——驅動類動作僅記錄");
+        if (lane === "control" && g.auto_master === false) reasons.push("自動控制關閉——驅動類動作僅記錄");
+        if (reasons.length) {
+          body += `<div class="tf-kv"><span class="k">不執行原因</span><span class="muted">${reasons.map(esc).join("・")}</span></div>`;
+        }
+      }
+      body += `<div class="tf-kv"><span class="k">動作預覽</span><span class="muted">（若現在觸發會執行以下動作——此面板永不自動執行）</span></div>`;
+      (hit.actions || []).forEach((a, j) => {
+        body += `<div class="tf-kv"><span class="k"></span><span class="tf-code">#${j + 1} ${esc(fireActionWhat(a, lbl, eg))}</span></div>`;
+      });
+    } else {
+      // Miss — honest diagnostics from the levels map the same response
+      // carries (level match is recorded for every ENABLED rule).
+      const lvl = dp.levels ? dp.levels[r.id] : undefined;
+      let why = "條件目前不成立";
+      if (!r.enabled) why = "規則已停用——引擎不評估停用規則";
+      else if (lvl === true && r.trigger === "edge") why = "級別條件成立，但邊緣觸發未穿越";
+      else if (lvl === true) why = "引擎未回報這條規則的命中";
+      body += `<div class="tf-kv"><span class="k">結果</span><span class="muted">${esc(why)}——未寫入、未驅動</span></div>`;
+    }
+    return `<div class="tf-panel">
+      <div class="tf-h">
+        <span class="t">測試結果・預測</span>
+        <span class="muted">永不驅動・不寫紀錄</span>
+        <span class="sp"></span>
+        <span class="ts">${ts}</span>
+        <button class="tf-x" data-act="tf-dry-close" title="關閉">✕</button>
+      </div>
+      <div class="tf-badges">${badges}</div>
+      <div class="tf-body">${body}</div>
+      <div class="tf-foot">
+        <span>資料來源：引擎 rules_test（既有 WS）・取當前即時狀態</span>
+        <span class="sp"></span>
+        <button class="btn sec" data-act="tf-dry" data-rule="${esc(dp.ruleId)}">重新測試</button>
+      </div>
+    </div>`;
+  }
+
+  /** 實測 panel shell — the stable outer div the poll patches into. */
+  _tfFirePanelHtml(g, gi, r, ri, f) {
+    return `<div class="tf-panel fire" data-tfpanel-fire="${esc(f.ruleId)}">${this._tfFirePanelInner(f)}</div>`;
+  }
+
+  /** 實測 panel content — header/badge/elapsed, the step skeleton from
+   *  the SAVED action snapshot (the engine runs the saved rule; unsaved
+   *  edits are structurally unreachable — decision ③), live per-step
+   *  status merged by index, the delay countdown, and the footer. */
+  _tfFirePanelInner(f) {
+    const running = f.status === "running" || f.status === "starting";
+    const badge = f.status === "error"
+      ? `<span class="tf-bdg miss">✗ 失敗</span>`
+      : running
+        ? `<span class="tf-bdg running"><span class="tf-spin">⟳</span> 執行中…</span>`
+        : `<span class="tf-bdg done">完成</span>`;
+    const el = this._fireElapsed(f);
+    const lbl = (id) => this._entLabelPlain(id);
+    const eg = (gid) => this._egName(gid);
+    const byIdx = new Map();
+    for (const s of f.steps || []) {
+      if (s && typeof s.index === "number") byIdx.set(s.index, s);
+    }
+    // The executing step = the first still-pending one while running —
+    // UNLESS a delay_after sleep is in flight (then nothing executes;
+    // the countdown hangs off the step whose delay just finished).
+    let runIdx = -1;
+    if (running && !f.delay) {
+      for (let j = 0; j < (f.actions || []).length; j++) {
+        const s = byIdx.get(j);
+        if (!s || s.status === "pending") { runIdx = j; break; }
+      }
+    }
+    let body = "";
+    if (f.matchedNow === false) {
+      body += `<div class="tf-kv"><span class="k">注意</span><span class="muted">目前條件不成立——實測仍照確認執行（安全閘已強行打開）</span></div>`;
+    }
+    if (f.status === "error" && f.error) {
+      body += `<div class="tf-kv"><span class="k">錯誤</span><span class="tf-mark-fail">✗ ${esc(String(f.error))}</span></div>`;
+    }
+    (f.actions || []).forEach((a, j) => {
+      const s = byIdx.get(j);
+      const status = s ? s.status : "pending";
+      const what = esc(fireActionWhat(a, lbl, eg));
+      const detRaw = s ? fmtFireStepDetail(s) : "";
+      let st = "";
+      let det = "";
+      if (status === "pending") {
+        st = j === runIdx
+          ? `<span class="tf-mark-run tf-spin">⟳</span> 執行中…`
+          : `<span class="muted">○ 等待中</span>`;
+      } else if (status === "executed") {
+        const warn = s.feedback === "unconfirmed";
+        st = `<span class="${warn ? "tf-mark-warn" : "tf-mark-ok"}">${warn ? "⚠" : "✓"}</span> ${esc(fmtFireStepStatus(s) || "")}`;
+        if (detRaw) det = `<div class="detail">明細：${esc(detRaw)}</div>`;
+      } else if (status === "failed") {
+        const members = s.members && s.members.length;
+        st = `<span class="tf-mark-fail">✗</span> ${esc(fmtFireStepStatus(s) || "失敗")}${!members && s.detail ? "：" + esc(s.detail) : ""}`;
+        if (members && detRaw) det = `<div class="detail">明細：${esc(detRaw)}</div>`;
+      } else {
+        st = `<span class="tf-mark-skip">⊘</span> ${esc(fmtFireStepStatus(s) || "跳過")}${s.detail ? "（" + esc(s.detail) + "）" : ""}`;
+      }
+      if (f.delay && f.delay.index === j && running) {
+        const rem = fireDelayRemainSec(f.delay, f.anchorLocal, Date.now());
+        det += `<div class="detail"><span class="tf-mark-run tf-spin">⟳</span> 延遲等待——剩餘 <span data-tfdelay-sec>${rem != null ? rem.toFixed(1) : "?"}</span> 秒／共 ${esc(String(f.delay.total))} 秒</div>`;
+      }
+      body += `<div class="tf-step"><span class="no">#${j + 1}</span><span class="what">${what}</span><span class="st">${st}</span>${det}</div>`;
+    });
+    if (!(f.actions || []).length && f.status !== "error") {
+      body += `<div class="tf-kv"><span class="k"></span><span class="muted">（這條規則沒有動作——實測立即完成，未驅動任何設備）</span></div>`;
+    }
+    const foot = running ? "" : `<div class="tf-foot">
+      <span>${f.status === "error" ? "實測終止・未寫入紀錄" : `用時 ${el.toFixed(1)} 秒・未寫入紀錄・不影響正式觸發`}</span>
+      <span class="sp"></span>
+      <button class="btn sec" data-act="tf-fire-again" data-rule="${esc(f.ruleId)}">重新實測</button>
+    </div>`;
+    return `<div class="tf-h">
+        <span class="t">實測結果・真實執行</span>
+        ${badge}
+        <span class="sp"></span>
+        <span class="ts" data-tfelapsed>用時 ${el.toFixed(1)} 秒</span>
+        <button class="tf-x" data-act="tf-fire-close" title="關閉">✕</button>
+      </div>
+      <div class="tf-body">${body}</div>
+      ${foot}`;
+  }
+
+  /** 測試 — single-rule dry-run through the engine's EXISTING rules_test
+   *  WS (zero new engine surface). Sends the SAVED group when it has an
+   *  id, so the verdict carries the real gate context (real auto_master,
+   *  real shadowing from competing rules); falls back to the single-rule
+   *  array for a not-yet-saved group. hits carry matched rules only —
+   *  a miss is an empty array, rendered honestly, not as an error. */
+  async _tfDryTest(ruleId) {
+    const entryId = this._entryId;
+    const found = this._tfFindRule(ruleId);
+    if (!entryId || !this._hass || !found) return;
+    const { g, r } = found;
+    if (ruleDirtyJson(r, this._ruleBaselines[r.id || ""]) || this._tfGroupDirty(g)) {
+      this._notice = "請先儲存再測試——只測已儲存規則";
+      this._render();
+      return;
+    }
+    try {
+      const msg = { type: D + "rules_test", entry_id: entryId };
+      if (g.id) msg.group_id = g.id;
+      else msg.rules = [ruleToSave(r)];
+      const res = await this._hass.connection.sendMessagePromise(msg);
+      const hits = res.hits || [];
+      const hit = hits.find((h) => h.rule_id === r.id) || null;
+      this._dryPanel = { ruleId: r.id, hit, levels: res.levels || {}, at: Date.now() };
+      this._notice = "";
+    } catch (e) {
+      this._notice = "測試失敗：" + ((e && e.message) || String(e));
+    }
+    this._render();
+  }
+
+  /** 實測 — open the confirm dialog. The confirm button IS the
+   *  authorization (decision: explicit second confirmation); no
+   *  weather/door context rides along (decision ①). */
+  _tfFireAsk(ruleId) {
+    const found = this._tfFindRule(ruleId);
+    if (!found) return;
+    const { g, r } = found;
+    if (ruleDirtyJson(r, this._ruleBaselines[r.id || ""]) || this._tfGroupDirty(g)) {
+      this._notice = "請先儲存再實測——只測已儲存規則";
+      this._render();
+      return;
+    }
+    this._fireModalClose();
+    const acts = (ruleToSave(r).actions || []);
+    const lbl = (id) => this._entLabelPlain(id);
+    const eg = (gid) => this._egName(gid);
+    const items = acts.length
+      ? acts.map((a, j) => `<li class="tf-code">#${j + 1} ${esc(fireActionWhat(a, lbl, eg))}</li>`).join("")
+      : `<li class="muted">（這條規則沒有動作——實測不會驅動任何設備）</li>`;
+    const el = document.createElement("div");
+    el.className = "tfm-backdrop";
+    el.innerHTML = `<div class="tfm" role="dialog" aria-modal="true" aria-label="實測確認">
+      <div class="tfm-h">⚡ 實測確認</div>
+      <div class="tfm-b">
+        <div class="warn-line">這將真實執行「${esc(r.name || "（未命名）")}」的以下動作——設備會實際動作，無法撤回：</div>
+        <ul>${items}</ul>
+        ${r.enabled === false ? `<div class="note">⚠ 這條規則目前停用——實測仍會真實執行上方動作。</div>` : ""}
+        <div class="note">測試對象＝已儲存版本（未儲存變更會先擋下）。結果顯示於瞬時面板：不寫入紀錄、不發引擎事件、不影響 episode／cooldown 與正式觸發（上方列出的動作會真實執行）。</div>
+      </div>
+      <div class="tfm-f">
+        <button class="btn sec" data-tfm="cancel">取消</button>
+        <button class="btn amber" data-tfm="go">真實執行</button>
+      </div>
+    </div>`;
+    this.shadowRoot.appendChild(el);
+    this._fireModal = { ruleId: r.id, el };
+    el.addEventListener("click", (ev) => {
+      if (ev.target === el) { this._fireModalClose(); return; }
+      const btn = ev.target.closest ? ev.target.closest("[data-tfm]") : null;
+      if (!btn) return;
+      if (btn.getAttribute("data-tfm") === "cancel") this._fireModalClose();
+      else { this._fireModalClose(); this._tfFireStart(r.id); }
+    });
+    this._fireModalEsc = (ev) => { if (ev.key === "Escape") this._fireModalClose(); };
+    document.addEventListener("keydown", this._fireModalEsc);
+    // Focus the SAFE button — Enter must never fire the destructive one.
+    const cancel = el.querySelector('[data-tfm="cancel"]');
+    if (cancel) cancel.focus();
+  }
+
+  _fireModalClose() {
+    if (this._fireModalEsc) {
+      document.removeEventListener("keydown", this._fireModalEsc);
+      this._fireModalEsc = null;
+    }
+    if (this._fireModal) {
+      this._fireModal.el.remove();
+      this._fireModal = null;
+    }
+  }
+
+  /** 實測 — dispatch one-shot through rule_test_fire, then poll. The
+   *  engine resolves the rule from storage (decision ③) and forces the
+   *  gates open; bookkeeping is fully isolated engine-side. */
+  async _tfFireStart(ruleId) {
+    const entryId = this._entryId;
+    const found = this._tfFindRule(ruleId);
+    if (!entryId || !this._hass || !found) {
+      this._notice = "規則已不存在，請重新載入";
+      this._render();
+      return;
+    }
+    const { g, r } = found;
+    if (ruleDirtyJson(r, this._ruleBaselines[r.id || ""]) || this._tfGroupDirty(g)) {
+      this._notice = "請先儲存再實測——只測已儲存規則";
+      this._render();
+      return;
+    }
+    this._fireStopTimers();
+    const f = {
+      entryId,
+      ruleId: r.id,
+      // Skeleton: the SAVED action list at dispatch time.
+      actions: (ruleToSave(r).actions || []).slice(),
+      testId: null,
+      status: "starting",
+      started: null,
+      finished: null,
+      error: null,
+      matchedNow: null,
+      steps: [],
+      delay: null,
+      anchorNow: null,   // engine clock sample (v0.8.1+ sends `now`)
+      anchorLocal: 0,    // local ms of that sample
+      localStart: Date.now(), // pre-v0.8.1 fallback clock
+    };
+    this._fire = f;
+    this._render();
+    try {
+      const res = await this._hass.connection.sendMessagePromise({
+        type: D + "rule_test_fire",
+        entry_id: entryId,
+        rule_id: r.id,
+      });
+      if (this._fire !== f) return; // closed/replaced while in flight
+      f.testId = res.test_id;
+      f.status = res.status || "running";
+      f.started = res.started;
+      f.matchedNow = res.matched_now;
+      f.steps = res.actions || [];
+      f.delay = res.delay || null;
+      if (res.now != null) { f.anchorNow = res.now; f.anchorLocal = Date.now(); }
+      this._fireStartTimers(f);
+      this._render();
+    } catch (e) {
+      if (this._fire !== f) return;
+      this._fire = null;
+      if (e && e.code === "rule_not_found") {
+        this._notice = "規則已不存在，請重新載入";
+      } else {
+        this._notice = "實測啟動失敗：" + ((e && e.message) || String(e));
+      }
+      this._render();
+    }
+  }
+
+  _fireStartTimers(f) {
+    this._fireStopTimers();
+    f.pollTimer = setInterval(() => this._tfFirePoll(), 700);
+    f.elapsedTimer = setInterval(() => this._tfFireTick(), 100);
+  }
+
+  _fireStopTimers() {
+    const f = this._fire;
+    if (!f) return;
+    if (f.pollTimer) { clearInterval(f.pollTimer); f.pollTimer = null; }
+    if (f.elapsedTimer) { clearInterval(f.elapsedTimer); f.elapsedTimer = null; }
+  }
+
+  /** Poll one test fire's live step feed. Transient WS errors keep the
+   *  last known state (retry next tick); a vanished test_id (engine
+   *  restart / eviction) ends the session with an honest notice. */
+  async _tfFirePoll() {
+    const f = this._fire;
+    if (!f || !f.testId || !this._hass) return;
+    let res;
+    try {
+      res = await this._hass.connection.sendMessagePromise({
+        type: D + "rule_test_fire_status",
+        entry_id: f.entryId,
+        test_id: f.testId,
+      });
+    } catch (e) {
+      if (this._fire !== f) return;
+      if (e && e.code === "not_found") {
+        this._fireStopTimers();
+        this._fire = null;
+        this._notice = "實測記錄已不存在（引擎可能已重啟）——請重新實測";
+        this._render();
+      }
+      return;
+    }
+    if (this._fire !== f) return;
+    f.status = res.status;
+    f.started = res.started;
+    f.finished = res.finished;
+    f.error = res.error;
+    f.matchedNow = res.matched_now;
+    f.steps = res.actions || [];
+    f.delay = res.delay || null;
+    if (res.now != null) { f.anchorNow = res.now; f.anchorLocal = Date.now(); }
+    if (res.status !== "running") this._fireStopTimers();
+    this._tfFirePatchDom();
+  }
+
+  /** 100ms tick — elapsed clock + delay countdown, textContent only
+   *  (the 700ms poll patches the panel body; this never re-renders). */
+  _tfFireTick() {
+    const f = this._fire;
+    if (!f || !this._el) return;
+    const el = this._el.querySelector("[data-tfelapsed]");
+    if (el) el.textContent = `用時 ${this._fireElapsed(f).toFixed(1)} 秒`;
+    const dsec = this._el.querySelector("[data-tfdelay-sec]");
+    if (dsec && f.delay) {
+      const rem = fireDelayRemainSec(f.delay, f.anchorLocal, Date.now());
+      dsec.textContent = rem != null ? rem.toFixed(1) : "?";
+    }
+  }
+
+  /** Targeted panel patch while polling — no full re-render (the v0.9.3
+   *  flicker lesson). Buttons inside are re-created but delegation on
+   *  .rc keeps them live. */
+  _tfFirePatchDom() {
+    if (!this._el) return;
+    const f = this._fire;
+    const panel = this._el.querySelector("[data-tfpanel-fire]");
+    if (!panel || !f) return;
+    panel.innerHTML = this._tfFirePanelInner(f);
+  }
+
+  /** 用時 — engine-clock anchored (the .223 host clock has been
+   *  observed minutes off, so a skewed browser clock must not lie):
+   *  finished ? finished−started : anchor extrapolation. Pre-v0.8.1
+   *  engines don't send `now` — fall back to the local clock from
+   *  dispatch (honest degradation, documented). */
+  _fireElapsed(f) {
+    if (f.anchorNow != null) {
+      return fireElapsedSec(f.started, f.finished, f.anchorNow, f.anchorLocal, Date.now());
+    }
+    if (f.finished != null && f.started != null) {
+      return Math.max(0, Number(f.finished) - Number(f.started));
+    }
+    return f.localStart != null
+      ? Math.max(0, (Date.now() - f.localStart) / 1000) : 0;
   }
 
   async _toggleActuation() {
@@ -1741,12 +2382,16 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       <span class="seg" title="編輯模式：表單或 JSON——JSON 內容有效時即時套用；儲存仍經伺服器驗證">${this._ruleModeSeg("json", gi, ri)}</span>
       <span class="muted">直接編輯規則 JSON——有效時即時套用，無效時保留上一次有效內容</span>
       <span style="flex:1"></span>
+      ${this._tfBtnsHtml(g, r)}
       <button data-act="r-json-reload" data-gi="${gi}" data-i="${ri}" class="btn sec" title="放棄 JSON 編輯，重新載入目前規則內容">重載目前規則</button>
     </div>`;
     html += `<div class="row" style="display:block">
       <textarea class="json-area" data-act="r-json" data-gi="${gi}" data-i="${ri}" spellcheck="false" autocomplete="off">${esc(r._jsonText || "")}</textarea>
       <span class="field-err" data-jerr${r._jsonError ? "" : " style=\"display:none\""}>⚠ ${esc(r._jsonError || "")}</span>
     </div>`;
+    // v0.20.0: transient 測試/實測 panels anchor inside the editor (both
+    // modes) — keyed by rule id, in-memory only (decisions ②③).
+    html += this._tfPanelsHtml(g, gi, r, ri);
     html += `</div>`;
     return html;
   }
@@ -1814,6 +2459,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     html += `<div class="row" style="align-items:center">
       <span class="seg" title="編輯模式：表單或 JSON——JSON 內容有效時即時套用；儲存仍經伺服器驗證">${this._ruleModeSeg("form", gi, ri)}</span>
       <span style="flex:1"></span>
+      ${this._tfBtnsHtml(g, r)}
     </div>`;
     // --- rule header fields
     const headErrs = this._errsAt((e) => e.gi === gi && e.ri === ri && e.scope === "rule");
@@ -1904,6 +2550,8 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     if (!this._actuation) {
       html += `<div class="row muted">D5 關閉時：驅動類動作只記錄不執行（研判類動作——服務／事件——仍會執行）。</div>`;
     }
+    // v0.20.0: transient 測試/實測 panels anchor inside the editor.
+    html += this._tfPanelsHtml(g, gi, r, ri);
     html += `</div>`;
     return html;
   }
@@ -2510,6 +3158,33 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         if (chip) this._onSvcInsClick(chip);
       });
     }
+    // v0.20.0: 測試/實測 buttons and their panel controls are re-created
+    // IN PLACE (the button-zone refresh and the fire-panel poll patch
+    // replace nodes) — delegate all tf-* clicks on the persistent .rc
+    // element. The switch below must NOT handle tf-* acts (default case
+    // leaves them to this listener alone).
+    if (!this._tfBound) {
+      this._tfBound = true;
+      this._el.addEventListener("click", (ev) => {
+        const btn = ev.target && ev.target.closest
+          ? ev.target.closest("[data-act^='tf-']")
+          : null;
+        if (!btn || btn.disabled) return;
+        const act = btn.getAttribute("data-act");
+        const ruleId = btn.getAttribute("data-rule") || "";
+        if (act === "tf-dry" || act === "tf-fire" || act === "tf-fire-again") {
+          if (act === "tf-dry") this._tfDryTest(ruleId);
+          else this._tfFireAsk(ruleId);
+        } else if (act === "tf-dry-close") {
+          this._dryPanel = null;
+          this._render();
+        } else if (act === "tf-fire-close") {
+          this._fireStopTimers();
+          this._fire = null;
+          this._render();
+        }
+      });
+    }
     root.querySelectorAll("[data-act]").forEach((node) => {
       const act = node.getAttribute("data-act");
       const noRerenderInput = () => {
@@ -2520,6 +3195,9 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         this._scheduleAutoSave();
         const sv = this._el.querySelector('[data-act="save"]');
         if (sv) sv.textContent = "儲存 ●";
+        // v0.20.0: typing dirties the open rule — flip its 測試/實測
+        // buttons to disabled at once (decision ③), no re-render.
+        this._refreshTestBtns();
       };
       switch (act) {
         case "tab":

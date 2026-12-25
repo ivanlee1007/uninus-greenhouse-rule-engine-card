@@ -1408,16 +1408,151 @@ export function fmtCutoff(cutoff) {
   return `超時截止：運轉 ${elapsed}s（上限 ${limit}s，超過 ${over}s）`;
 }
 
-/** Condition snapshot line for the records table (✓/✗ per condition). */
-export function fmtSnapshot(c, thresholdNames) {
+/** Condition snapshot line for the records table (✓/✗ per condition).
+ *  labelSensor (optional): friendly-name function for the sensor id —
+ *  the test-fire panel passes one so condition lines read like the
+ *  rest of the card; omitted → the raw id (records-tab behavior). */
+export function fmtSnapshot(c, thresholdNames, labelSensor) {
   const mark = c.matched ? "✓" : "✗";
+  const sensor =
+    (typeof labelSensor === "function" && labelSensor(c.sensor)) ||
+    c.sensor || "?";
   if (c.kind === "band") {
-    return `${c.sensor || "?"} 區間 ${c.zone || "?"}（現值 ${c.current ?? "unknown"}）${mark}`;
+    return `${sensor} 區間 ${c.zone || "?"}（現值 ${c.current ?? "unknown"}）${mark}`;
   }
   if (c.kind === "state") {
-    return `${c.sensor || "?"} ${c.op === "ne" ? "≠" : "="} ${c.value}（現值 ${c.current ?? "unknown"}）${mark}`;
+    return `${sensor} ${c.op === "ne" ? "≠" : "="} ${c.value}（現值 ${c.current ?? "unknown"}）${mark}`;
   }
-  return `${c.sensor || "?"} ${c.op} ${targetText(c, thresholdNames)}（現值 ${c.current ?? "unknown"}）${mark}`;
+  return `${sensor} ${c.op} ${targetText(c, thresholdNames)}（現值 ${c.current ?? "unknown"}）${mark}`;
+}
+
+// ------------------------------------------------------- test-fire (v0.20.0)
+// Pure helpers for the card's per-rule 測試（dry-run 預測）/ 實測（one-shot
+// real dispatch）panels. The engine halves live in the integration
+// (rule_test_fire / rule_test_fire_status, engine v0.8.0); everything
+// here is DOM-free and unit-tested.
+
+/** Expected end state per actuation kind — twin of the engine's
+ *  _FEEDBACK_STATES (executor.py). Kinds without a deterministic
+ *  expected state (cover_stop/toggle/set_position/service_call/
+ *  fire_event) map to "". */
+export const FEEDBACK_EXPECTED = {
+  cover_open: "open",
+  cover_close: "closed",
+  device_turn_on: "on",
+  device_turn_off: "off",
+  shared_demand_on: "on",
+  shared_demand_off: "off",
+};
+
+export function feedbackExpectedState(kind) {
+  return FEEDBACK_EXPECTED[kind] || "";
+}
+
+/** One action as a zh-Hant "what" line for the confirm dialog and the
+ *  fire/dry panels: 關閉設備 外遮陰1（南） → closed（延遲 5s）.
+ *  labelEntity: friendly-name function; egName: entity-group name
+ *  function (group-targeted actions show ▦ name instead of an id). */
+export function fireActionWhat(a, labelEntity, egName) {
+  const r = a && typeof a === "object" ? a : {};
+  const name = ACTION_LABELS[r.kind] || r.kind || "?";
+  let target = "";
+  if (r.kind === "fire_event") target = String(r.event_type || "");
+  else if (r.kind === "service_call") target = String(r.service || "");
+  else if (r.group) {
+    target = egName ? `▦ ${egName(r.group)}` : String(r.group);
+  } else {
+    target = labelEntity
+      ? String(labelEntity(r.target) || r.target || "")
+      : String(r.target || "");
+  }
+  if (r.kind === "cover_set_position" && r.data &&
+      r.data.position !== null && r.data.position !== undefined &&
+      r.data.position !== "") {
+    target += ` ${r.data.position}%`;
+  }
+  const exp = feedbackExpectedState(r.kind);
+  const delay = Number(r.delay_after) > 0
+    ? `（延遲 ${Number(r.delay_after)}s）` : "";
+  return `${name}${target ? " " + target : ""}${exp ? ` → ${exp}` : ""}${delay}`;
+}
+
+/** Status text for one test-fire step result (step_result dict shape:
+ *  {status, feedback?, detail?, members?}). null when there is no
+ *  result yet — the caller renders 等待中 itself. Group steps collapse
+ *  to a n/N summary (the per-member marks live in the detail line). */
+export function fmtFireStepStatus(a) {
+  if (!a || typeof a !== "object") return null;
+  const status = STATUS_LABELS[a.status] || a.status || "?";
+  const fb = a.feedback ? `・${FEEDBACK_LABELS[a.feedback] || a.feedback}` : "";
+  const members = Array.isArray(a.members) ? a.members : null;
+  if (members && members.length) {
+    const ok = members.filter((m) => m && m.status === "executed").length;
+    return `群組 ${ok}/${members.length} ${status}${fb}`;
+  }
+  return `${status}${fb}`;
+}
+
+/** Detail line for one test-fire step result: the engine's reason
+ *  (a.detail) plus, for group steps, the per-member marks (same glyph
+ *  language as the records table: ✓ ✗ ⊘, ⚠ = executed-but-unconfirmed).
+ *  "" when there is nothing honest to add. */
+export function fmtFireStepDetail(a) {
+  if (!a || typeof a !== "object") return "";
+  const bits = [];
+  if (a.detail) bits.push(String(a.detail));
+  const members = Array.isArray(a.members) ? a.members : null;
+  if (members && members.length) {
+    const marks = members.map((m) => {
+      const t = String((m && m.target) || "").split(".").pop() || "?";
+      let mk = { executed: "✓", failed: "✗", skipped: "⊘" }[m && m.status] || "?";
+      if (m && m.status === "executed" && m.feedback === "unconfirmed") mk = "⚠";
+      return `${t} ${mk}`;
+    }).join(" · ");
+    bits.push(`成員：${marks}`);
+  }
+  return bits.join("——");
+}
+
+/** Elapsed seconds for the fire panel's 用時 clock — anchored to the
+ *  ENGINE clock (the status payload's `now`) so a skewed browser clock
+ *  can't lie: finished ? finished−started : (lastNow−started) + the
+ *  local drift since that sample. */
+export function fireElapsedSec(started, finished, lastNow, lastLocalMs, nowMs) {
+  if (started == null) return 0;
+  if (finished != null) return Math.max(0, Number(finished) - Number(started));
+  if (lastNow == null) return 0;
+  const base = Math.max(0, Number(lastNow) - Number(started));
+  const drift = lastLocalMs != null
+    ? Math.max(0, Number(nowMs) - Number(lastLocalMs)) / 1000 : 0;
+  return base + drift;
+}
+
+/** Remaining seconds of an in-flight delay_after wait — the engine
+ *  sends {index,total,elapsed} (elapsed on ITS clock at serialization);
+ *  extrapolate with the local drift since that sample. null when no
+ *  delay is in flight. */
+export function fireDelayRemainSec(delay, lastLocalMs, nowMs) {
+  if (!delay || typeof delay !== "object" || delay.total == null) return null;
+  const drift = lastLocalMs != null
+    ? Math.max(0, Number(nowMs) - Number(lastLocalMs)) / 1000 : 0;
+  return Math.max(0, Number(delay.total) - (Number(delay.elapsed) || 0) - drift);
+}
+
+/** Baseline snapshot for one rule (store per id after every server
+ *  sync — decision ③ keys the 測試/實測 buttons off it). */
+export function ruleBaseline(r) {
+  return r && r.id ? JSON.stringify(ruleToSave(r)) : null;
+}
+
+/** Per-rule dirty check: a rule is testable only when it carries a
+ *  server id AND its save payload still equals the last synced
+ *  baseline. New (id-less) rules are always dirty — there is nothing
+ *  saved to test. */
+export function ruleDirtyJson(r, baselineJson) {
+  if (!r || !r.id) return true;
+  if (baselineJson == null) return true;
+  return JSON.stringify(ruleToSave(r)) !== baselineJson;
 }
 
 // ---------------------------------------------------------- demand surface

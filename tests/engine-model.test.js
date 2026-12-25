@@ -14,6 +14,8 @@ import {
   entDetailParts, entStateTone,
   epDomainLabel, epDomainIcon, epStateChip, epPushRecent, epSectionize,
   fmtHit, fmtActionStatus, isCutoffRecord, fmtCutoff, fmtDate, fmtSnapshot,
+  feedbackExpectedState, fireActionWhat, fmtFireStepStatus, fmtFireStepDetail,
+  fireElapsedSec, fireDelayRemainSec, ruleBaseline, ruleDirtyJson,
   fmtDemand, demandMemberText,
   templateSkeleton, templateToGroup, groupsReferencingSensor, thresholdUsage,
   parseDataLines, formatDataLines, parseClaimConflict, resetActionDataForKind,
@@ -1515,4 +1517,151 @@ test("svcInsertKeyAtCursor: new key, existing key jump, newline, escaping", () =
   // empty key → passthrough
   r = svcInsertKeyAtCursor("xyz", 1, 1, "");
   assert.equal(r.text, "xyz");
+});
+
+// ------------------------------------------------ v0.20.0 test-fire helpers
+
+test("fmtSnapshot: labelSensor friendly names, raw-id fallback unchanged", () => {
+  const c = { kind: "compare", sensor: "sensor.z1_water", op: "<", target: { threshold_id: "th1" }, current: 121.5, matched: true };
+  const thn = { th1: "外遮陰開啟水位" };
+  const lbl = (id) => (id === "sensor.z1_water" ? "水位傳感器" : id);
+  // with labelSensor → friendly name leads
+  const named = fmtSnapshot(c, thn, lbl);
+  assert.ok(named.startsWith("水位傳感器"));
+  assert.ok(named.includes("門檻值 外遮陰開啟水位"));
+  assert.ok(named.endsWith("✓"));
+  // without → raw id (records-tab behavior, backward compatible)
+  const raw = fmtSnapshot(c, thn);
+  assert.ok(raw.startsWith("sensor.z1_water"));
+  // labelSensor returning "" falls back to the raw id
+  const fb = fmtSnapshot(c, thn, () => "");
+  assert.ok(fb.startsWith("sensor.z1_water"));
+  // miss keeps its ✗ mark
+  assert.ok(fmtSnapshot({ ...c, matched: false }, thn, lbl).endsWith("✗"));
+});
+
+test("fireActionWhat: zh-Hant what-lines for every action shape", () => {
+  const lbl = (id) => (id === "cover.s1" ? "外遮陰1（南）" : id);
+  const eg = (gid) => (gid === "eg1" ? "南側遮陰" : `⚠ ${gid}`);
+  // actuation with expected end state + friendly label
+  assert.equal(
+    fireActionWhat({ kind: "cover_close", target: "cover.s1" }, lbl, eg),
+    "關閉 cover 外遮陰1（南） → closed");
+  // delay suffix
+  assert.equal(
+    fireActionWhat({ kind: "cover_open", target: "cover.s1", delay_after: 5 }, lbl, eg),
+    "開啟 cover 外遮陰1（南） → open（延遲 5s）");
+  // group target shows ▦ name
+  assert.equal(
+    fireActionWhat({ kind: "device_turn_on", group: "eg1" }, lbl, eg),
+    "開啟設備 ▦ 南側遮陰 → on");
+  // fire_event / service_call have no expected state
+  assert.equal(
+    fireActionWhat({ kind: "fire_event", event_type: "uninus_rule_test" }, lbl, eg),
+    "觸發事件 uninus_rule_test");
+  assert.equal(
+    fireActionWhat({ kind: "service_call", service: "notify.mobile_app" }, lbl, eg),
+    "呼叫服務 notify.mobile_app");
+  // cover_set_position appends the position
+  assert.equal(
+    fireActionWhat({ kind: "cover_set_position", target: "cover.s1", data: { position: 40 } }, lbl, eg),
+    "設定 cover 位置 外遮陰1（南） 40%");
+  // no labelers → raw ids; unknown kind → kind itself; empty → "?"
+  assert.equal(fireActionWhat({ kind: "cover_close", target: "cover.x" }), "關閉 cover cover.x → closed");
+  assert.equal(fireActionWhat({ kind: "mystery" }), "mystery");
+  assert.equal(fireActionWhat(null), "?");
+  assert.equal(fireActionWhat({}), "?");
+});
+
+test("fmtFireStepStatus: null-safe, feedback suffixes, group n/N collapse", () => {
+  assert.equal(fmtFireStepStatus(null), null);
+  assert.equal(fmtFireStepStatus("x"), null);
+  assert.equal(fmtFireStepStatus({ status: "executed", feedback: "confirmed" }), "已執行・回授確認");
+  assert.equal(fmtFireStepStatus({ status: "executed", feedback: "unconfirmed" }), "已執行・回授未確認");
+  assert.equal(fmtFireStepStatus({ status: "executed" }), "已執行");
+  assert.equal(fmtFireStepStatus({ status: "failed", detail: "boom" }), "失敗");
+  assert.equal(fmtFireStepStatus({ status: "skipped" }), "跳過");
+  // group steps collapse to n/N executed
+  assert.equal(
+    fmtFireStepStatus({ status: "executed", feedback: "confirmed", members: [
+      { status: "executed" }, { status: "failed" }, { status: "skipped" }] }),
+    "群組 1/3 已執行・回授確認");
+  // empty members array → not a group summary
+  assert.equal(fmtFireStepStatus({ status: "executed", members: [] }), "已執行");
+});
+
+test("fmtFireStepDetail: reasons + member marks, ⚠ for unconfirmed", () => {
+  assert.equal(fmtFireStepDetail(null), "");
+  assert.equal(fmtFireStepDetail({ status: "failed", detail: "no service mapping" }), "no service mapping");
+  assert.equal(fmtFireStepDetail({ status: "executed" }), "");
+  assert.equal(
+    fmtFireStepDetail({ status: "executed", members: [
+      { target: "cover.a", status: "executed", feedback: "confirmed" },
+      { target: "cover.b", status: "executed", feedback: "unconfirmed" },
+      { target: "switch.c", status: "failed" },
+      { target: "switch.d", status: "skipped" }] }),
+    "成員：a ✓ · b ⚠ · c ✗ · d ⊘");
+  // detail + members join with ——
+  assert.equal(
+    fmtFireStepDetail({ detail: "group partial", members: [{ target: "x.y", status: "executed" }] }),
+    "group partial——成員：y ✓");
+});
+
+test("fireElapsedSec: engine-anchored clock, exact when finished", () => {
+  // finished → exact engine span (binary-exact values — no float fuzz)
+  assert.equal(fireElapsedSec(100, 113.5, null, null, 0), 13.5);
+  // running → engine base + local drift since the anchor sample
+  assert.equal(fireElapsedSec(100, null, 108, 5000, 5750), 8.75);
+  // no anchor yet (pre-v0.8.1 engine) → 0 from this function (card falls back)
+  assert.equal(fireElapsedSec(100, null, null, null, 999999), 0);
+  // no started → 0; negative drift clamps to 0
+  assert.equal(fireElapsedSec(null, null, 5, 5, 9), 0);
+  assert.equal(fireElapsedSec(100, null, 101, 5000, 4000), 1);
+});
+
+test("fireDelayRemainSec: countdown extrapolation and clamps", () => {
+  assert.equal(fireDelayRemainSec(null, 0, 0), null);
+  // total missing → null; total present but elapsed missing → full wait
+  assert.equal(fireDelayRemainSec({ elapsed: 1 }, null, null), null);
+  assert.equal(fireDelayRemainSec({ total: 5 }, null, null), 5);
+  // total − elapsed − drift (binary-exact values — no float fuzz)
+  assert.equal(fireDelayRemainSec({ total: 5, elapsed: 1.5 }, 1000, 1500), 3);
+  // overshoot clamps at 0; backwards clock never extends the wait
+  assert.equal(fireDelayRemainSec({ total: 2, elapsed: 9 }, 0, 500), 0);
+  assert.equal(fireDelayRemainSec({ total: 5, elapsed: 1 }, 1000, 900), 4);
+});
+
+test("feedbackExpectedState: engine _FEEDBACK_STATES twin", () => {
+  assert.equal(feedbackExpectedState("cover_open"), "open");
+  assert.equal(feedbackExpectedState("cover_close"), "closed");
+  assert.equal(feedbackExpectedState("device_turn_on"), "on");
+  assert.equal(feedbackExpectedState("device_turn_off"), "off");
+  assert.equal(feedbackExpectedState("shared_demand_on"), "on");
+  assert.equal(feedbackExpectedState("shared_demand_off"), "off");
+  // kinds without a deterministic expected state
+  assert.equal(feedbackExpectedState("cover_stop"), "");
+  assert.equal(feedbackExpectedState("service_call"), "");
+  assert.equal(feedbackExpectedState(undefined), "");
+});
+
+test("ruleBaseline / ruleDirtyJson: the decision-③ saved-only gate", () => {
+  const r = emptyRule();
+  r.id = "rule-1";
+  r.name = "高溫開啟外遮陰";
+  // no id → no baseline, always dirty
+  assert.equal(ruleBaseline({ ...r, id: "" }), null);
+  assert.equal(ruleDirtyJson({ ...r, id: "" }, null), true);
+  const base = ruleBaseline(r);
+  assert.equal(typeof base, "string");
+  // untouched → clean
+  assert.equal(ruleDirtyJson(r, base), false);
+  // no baseline captured → dirty (fail closed)
+  assert.equal(ruleDirtyJson(r, null), true);
+  // real edits dirty it
+  assert.equal(ruleDirtyJson({ ...r, name: "改過的名稱" }, base), true);
+  assert.equal(ruleDirtyJson({ ...r, cooldown: 999 }, base), true);
+  // UI-only fields never affect the baseline
+  assert.equal(ruleDirtyJson({ ...r, _seq: 9, _jsonMode: true, _jsonText: "{", _dirty: true }, base), false);
+  // id is part of the payload — losing it means nothing saved to test
+  assert.equal(ruleDirtyJson({ ...r, id: "" }, base), true);
 });
