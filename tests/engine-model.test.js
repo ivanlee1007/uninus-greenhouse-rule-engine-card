@@ -7,8 +7,8 @@ import {
   CARD_TYPE, WS_PREFIX, TEMPLATES,
   normalizeCardConfig, getStubCardConfig,
   emptyGroup, emptyRule, emptyCondition, emptyBandCondition,
-  emptyStateCondition, emptyAction, emptyThreshold, emptyTarget, moveItem, moveRuleAcrossGroups,
-  groupToSave, ruleToSave, actionToSave, thresholdToSave, condToSave,
+  emptyStateCondition, emptyAttributeCondition, emptyAction, emptyThreshold, emptyTarget, moveItem, moveRuleAcrossGroups,
+  groupToSave, ruleToSave, actionToSave, thresholdToSave, condToSave, condFromWs,
   groupFromWs, ruleFromWs, thresholdCurrentValue, thresholdFromWs, thresholdSelectOptions, validateStaged,
   validateStagedDetailed, summarizeValidation, actionTargetMismatch,
   conditionDomainMismatch, smartDefaultCondition, CONDITION_PICKER_DOMAINS, entityCandidates,
@@ -1879,4 +1879,80 @@ test("validateStagedDetailed: dead condition blocks save with located error", ()
   // the guard tail is fixed → groups in the summary
   const grp = summarizeValidation(all).find((s) => s.reason.includes("恆不命中"));
   assert.ok(grp && grp.count === 1);
+});
+
+// ------------------------------------------------ v0.23.0 attribute conditions
+
+test("conditionDomainMismatch: attribute kind is exempt (numeric by nature)", () => {
+  assert.equal(conditionDomainMismatch({ kind: "attribute", sensor: "cover.x", attr: "position", op: "lt", target: { source: "literal", value: "50" } }), null);
+  assert.equal(conditionDomainMismatch({ kind: "attribute", sensor: "switch.x", attr: "brightness", op: "gt", target: { source: "threshold", threshold_id: "t1" } }), null);
+});
+
+test("emptyAttributeCondition: shape", () => {
+  const c = emptyAttributeCondition();
+  assert.equal(c.kind, "attribute");
+  assert.equal(c.attr, "");
+  assert.equal(c.op, "lt");
+  assert.equal(c.sensor, "");
+  assert.ok(c.target);
+  assert.ok(c._seq > 0);
+});
+
+test("validateStagedDetailed: attribute condition validation", () => {
+  const mk = (cond) => ({
+    thresholds: [], entityGroups: [],
+    groups: [{
+      id: "g1", name: "G", auto_master: true,
+      rules: [{
+        id: "r1", name: "R", enabled: true, trigger: "level", cooldown: 0,
+        duration_seconds: 0,
+        conditions: { logic: "all", children: [cond] },
+        actions: [{ kind: "cover_close", target: "cover.x", delay_after: 0, on_failure: "stop" }],
+      }],
+    }],
+  });
+  const condErrs = (cond) => validateStagedDetailed(mk(cond))
+    .filter((e) => e.scope === "condition");
+  // missing attr name
+  let errs = condErrs({ kind: "attribute", sensor: "cover.x", attr: "", op: "lt", target: { source: "literal", value: "50" } });
+  assert.equal(errs.length, 1);
+  assert.equal(errs[0].field, "attr");
+  // entity target rejected (decision B)
+  errs = condErrs({ kind: "attribute", sensor: "cover.x", attr: "position", op: "lt", target: { source: "entity", entity: "number.x" } });
+  assert.equal(errs.length, 1);
+  assert.equal(errs[0].field, "target");
+  // non-numeric literal rejected
+  errs = condErrs({ kind: "attribute", sensor: "cover.x", attr: "position", op: "lt", target: { source: "literal", value: "half" } });
+  assert.equal(errs.length, 1);
+  assert.equal(errs[0].field, "value");
+  // valid: numeric literal — clean
+  errs = condErrs({ kind: "attribute", sensor: "cover.x", attr: "position", op: "lt", target: { source: "literal", value: "50" } });
+  assert.equal(errs.length, 0);
+});
+
+test("condToSave/condFromWs: attribute round-trip", () => {
+  const c = { kind: "attribute", sensor: "cover.x", attr: "position", op: "lt", target: { source: "literal", threshold_id: "", entity: "", value: "50" }, _seq: 7 };
+  const saved = condToSave(c);
+  assert.equal(saved.kind, "attribute");
+  assert.equal(saved.attr, "position");
+  // targetToSave normalizes numeric literal strings (same as compare).
+  assert.equal(Number(saved.target.value), 50);
+  assert.equal(saved._seq, undefined);
+  const back = condFromWs(saved);
+  assert.equal(back.kind, "attribute");
+  assert.equal(back.attr, "position");
+  assert.equal(back.op, "lt");
+  // targetFromWs normalizes numeric literal strings (same as compare) —
+  // the wire form stays a string; the engine coerces on validate.
+  assert.equal(Number(back.target.value), 50);
+  assert.ok(back._seq > 0);
+});
+
+test("fmtHit/fmtSnapshot: attribute lines", () => {
+  const snap = { kind: "attribute", sensor: "cover.x", attr: "position", op: "lt", target: { value: 50 }, current: 30, matched: true };
+  const line = fmtSnapshot(snap);
+  assert.ok(line.includes("cover.x position lt 值 50"), line);
+  assert.ok(line.includes("（現值 30）✓"));
+  const hit = { rule: "R", lane: "level", would_execute: true, actionable: true, conditions: [snap] };
+  assert.ok(fmtHit(hit).includes("position lt"), fmtHit(hit));
 });

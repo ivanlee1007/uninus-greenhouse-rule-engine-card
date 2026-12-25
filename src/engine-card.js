@@ -38,7 +38,7 @@ import {
   emptyCondition,
   emptyGroup,
   emptyRule,
-  emptyStateCondition,
+  emptyStateCondition, emptyAttributeCondition,
   emptyThreshold,
   fireActionWhat,
   fireDelayRemainSec,
@@ -2185,6 +2185,17 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     return [];
   }
 
+  /** v0.23.0: attribute-name suggestions for the attribute condition's
+   *  datalist — per-domain common numeric attributes (decision C). Free
+   *  text stays possible; these only speed up the common cases. */
+  _attrSuggestions(sensorId) {
+    const dom = String(sensorId || "").split(".")[0];
+    if (dom === "cover") return ["position", "current_position", "tilt", "current_tilt"];
+    if (dom === "light") return ["brightness", "color_temp"];
+    if (dom === "fan") return ["percentage"];
+    return [];
+  }
+
   /** v0.22.0: apply smartDefaultCondition to the condition at a picker
    *  address (sensor fields only) — structural change, caller re-renders. */
   _applySmartDefault(kind, gi, ri, addr, t) {
@@ -2492,6 +2503,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         <button data-act="c-add" data-kind="compare" data-path="${pStr}" data-gi="${gi}" data-i="${ri}" class="btn sec">＋比較</button>
         <button data-act="c-add" data-kind="band" data-path="${pStr}" data-gi="${gi}" data-i="${ri}" class="btn sec">＋區間</button>
         <button data-act="c-add" data-kind="state" data-path="${pStr}" data-gi="${gi}" data-i="${ri}" class="btn sec">＋狀態</button>
+        <button data-act="c-add" data-kind="attribute" data-path="${pStr}" data-gi="${gi}" data-i="${ri}" class="btn sec">＋屬性</button>
         ${path.length < 7 ? `<button data-act="c-add-group" data-path="${pStr}" data-gi="${gi}" data-i="${ri}" class="btn sec" title="在此群組內再插入一個子群組（群組深度上限 7 層）">＋群組</button>` : ""}
         ${this._condMoveBtns(path, gi, ri)}
         <button data-act="c-del" data-path="${pStr}" data-gi="${gi}" data-i="${ri}" class="btn danger" title="刪除整個群組">刪除群組</button>
@@ -2522,6 +2534,19 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       if (stSugg.length) {
         html += `<datalist id="${stDlId}">${stSugg.map((s) => `<option value="${esc(s)}">`).join("")}</datalist>`;
       }
+    } else if (c.kind === "attribute") {
+      // v0.23.0: numeric-attribute condition (engine v0.9.0) — attribute
+      // name with per-domain suggestions, numeric ops, threshold/literal
+      // target only (decision B: no entity targets).
+      html += `<span class="muted">屬性</span>`;
+      const atSugg = this._attrSuggestions(c.sensor);
+      const atDlId = `dl-at-${gi}-${ri}-${String(pStr).replace(/\./g, "_")}`;
+      html += `<input class="txt" data-act="c-attr" ${addr} value="${esc(c.attr || "")}" placeholder="屬性名（如 position）"${atSugg.length ? ` list="${atDlId}"` : ""}>`;
+      if (atSugg.length) {
+        html += `<datalist id="${atDlId}">${atSugg.map((s) => `<option value="${esc(s)}">`).join("")}</datalist>`;
+      }
+      html += `<select data-act="c-op" ${addr}>${OPS.map((o) => `<option value="${o}"${c.op === o ? " selected" : ""}>${esc(OP_LABELS[o])}</option>`).join("")}</select>`;
+      html += this._targetEditor("target", c.target, gi, ri, pStr, thOpts, c.sensor, true);
     } else {
       html += `<select data-act="c-op" ${addr}>${OPS.map((o) => `<option value="${o}"${c.op === o ? " selected" : ""}>${esc(OP_LABELS[o])}</option>`).join("")}</select>`;
       html += this._targetEditor("target", c.target, gi, ri, pStr, thOpts, c.sensor);
@@ -2645,12 +2670,12 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     return html;
   }
 
-  _targetEditor(key, t, gi, ri, addr, thOpts, sensor) {
+  _targetEditor(key, t, gi, ri, addr, thOpts, sensor, noEntity) {
     const tgt = t || { source: "threshold", threshold_id: "", entity: "", value: "" };
     const addrAttr = typeof addr === "string" ? `data-path="${addr}"` : `data-j="${addr}"`;
     let html = `<select data-act="c-src" data-t="${key}" data-gi="${gi}" data-i="${ri}" ${addrAttr}>
       <option value="threshold"${tgt.source === "threshold" ? " selected" : ""}>門檻值</option>
-      <option value="entity"${tgt.source === "entity" ? " selected" : ""}>外部 entity</option>
+      ${noEntity ? "" : `<option value="entity"${tgt.source === "entity" ? " selected" : ""}>外部 entity</option>`}
       <option value="literal"${tgt.source === "literal" ? " selected" : ""}>固定值</option>
     </select>`;
     if (tgt.source === "threshold") {
@@ -4083,7 +4108,8 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
             if (!r) return;
             const kind = node.getAttribute("data-kind") || "compare";
             const fresh = kind === "band" ? emptyBandCondition()
-              : kind === "state" ? emptyStateCondition() : emptyCondition();
+              : kind === "state" ? emptyStateCondition()
+                : kind === "attribute" ? emptyAttributeCondition() : emptyCondition();
             const p = node.getAttribute("data-path");
             const g = p == null ? r.conditions : condAtPath(r.conditions, _parsePath(p));
             if (!g || !Array.isArray(g.children)) return;
@@ -4117,7 +4143,8 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
             if (!old) return;
             const kind = node.value;
             const fresh = kind === "band" ? emptyBandCondition()
-              : kind === "state" ? emptyStateCondition() : emptyCondition();
+              : kind === "state" ? emptyStateCondition()
+                : kind === "attribute" ? emptyAttributeCondition() : emptyCondition();
             fresh.sensor = old.sensor || "";
             fresh._seq = old._seq;
             const parent = condParentAt(r.conditions, path);
@@ -4185,6 +4212,17 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
             } else {
               c.value = node.value;
             }
+            noRerenderInput();
+          });
+          break;
+        case "c-attr":
+          // v0.23.0: attribute-name field of attribute conditions —
+          // plain text input, no re-render while typing.
+          node.addEventListener("input", () => {
+            const r = R(node);
+            const c = r && condAtPath(r.conditions, _parsePath(node.getAttribute("data-path")));
+            if (!c) return;
+            c.attr = node.value;
             noRerenderInput();
           });
           break;

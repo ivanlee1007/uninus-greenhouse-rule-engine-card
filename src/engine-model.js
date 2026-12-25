@@ -29,11 +29,12 @@ export const LOGIC_LABELS = {
   all: "全部條件成立 (all)",
   any: "任一條件成立 (any)",
 };
-export const CONDITION_KINDS = ["compare", "band", "state"];
+export const CONDITION_KINDS = ["compare", "band", "state", "attribute"];
 export const CONDITION_LABELS = {
   compare: "數值比較",
   band: "區間",
   state: "狀態",
+  attribute: "屬性比較",
 };
 export const BAND_ZONES = ["below", "in", "above"];
 export const BAND_ZONE_LABELS = {
@@ -213,6 +214,17 @@ export function emptyStateCondition() {
   };
 }
 
+export function emptyAttributeCondition() {
+  return {
+    kind: "attribute",
+    sensor: "",
+    attr: "",
+    op: "lt",
+    target: emptyTarget(),
+    _seq: nextSeq(),
+  };
+}
+
 export function emptyAction() {
   return {
     kind: "device_turn_on",
@@ -337,6 +349,15 @@ export function condToSave(cond) {
       sensor: c.sensor || "",
       op: STATE_OPS.includes(c.op) ? c.op : "eq",
       value: String(c.value ?? ""),
+    };
+  }
+  if (c.kind === "attribute") {
+    return {
+      kind: "attribute",
+      sensor: c.sensor || "",
+      attr: String(c.attr || ""),
+      op: OPS.includes(c.op) ? c.op : "lt",
+      target: targetToSave(c.target),
     };
   }
   return {
@@ -610,6 +631,16 @@ export function condFromWs(raw) {
       _seq: nextSeq(),
     };
   }
+  if (c.kind === "attribute") {
+    return {
+      kind: "attribute",
+      sensor: c.sensor || "",
+      attr: c.attr !== null && c.attr !== undefined ? String(c.attr) : "",
+      op: OPS.includes(c.op) ? c.op : "lt",
+      target: targetFromWs(c.target),
+      _seq: nextSeq(),
+    };
+  }
   return {
     kind: "compare",
     sensor: c.sensor || "",
@@ -824,7 +855,9 @@ export function conditionDomainMismatch(c) {
   const dom = sensor.split(".")[0];
   if (!STRING_STATE_DOMAINS.includes(dom)) return null;
   const kind = c.kind || "compare";
-  if (kind === "state") return null; // legacy state kind — eq/ne strings, always meaningful
+  // state: eq/ne strings — always meaningful. attribute (engine v0.9.0):
+  // reads a NUMERIC attribute — ordering ops are the point, never flag.
+  if (kind === "state" || kind === "attribute") return null;
   if (kind === "band") {
     return {
       field: "conditions",
@@ -920,6 +953,30 @@ function validateCond(c, tag, errors, loc, depth) {
     if (!STATE_OPS.includes(c.op)) errors.push({ ...loc, field: "op", text: `${tag}：狀態運算子僅限 ＝／≠` });
     if (c.value === "" || c.value === null || c.value === undefined) {
       errors.push({ ...loc, field: "value", text: `${tag}：請填狀態值` });
+    }
+    return;
+  }
+  if (c.kind === "attribute") {
+    // v0.23.0: numeric-attribute condition (engine v0.9.0). Decision B:
+    // threshold/literal numeric targets only — entity targets rejected.
+    if (!String(c.attr || "").trim()) {
+      errors.push({ ...loc, field: "attr", text: `${tag}：請填屬性名（如 position）` });
+    }
+    if (!OPS.includes(c.op)) errors.push({ ...loc, field: "op", text: `${tag}：運算子無效` });
+    const t = c.target || {};
+    if (t.source === "entity") {
+      errors.push({ ...loc, field: "target", text: `${tag}：屬性條件目標僅限門檻值／固定值數值——entity 目標不支援` });
+    } else if (t.source === "threshold" && !String(t.threshold_id || "").trim()) {
+      errors.push({ ...loc, field: "threshold_id", text: `${tag}：請選擇門檻值` });
+    } else if (t.source === "literal") {
+      const v = String(t.value == null ? "" : t.value).trim();
+      if (v === "") {
+        errors.push({ ...loc, field: "value", text: `${tag}：請填數值` });
+      } else if (Number.isNaN(Number(v))) {
+        errors.push({ ...loc, field: "value", text: `${tag}：屬性條件目標必須是數值` });
+      }
+    } else if (!t.source) {
+      errors.push({ ...loc, field: "target", text: `${tag}：缺少目標` });
     }
     return;
   }
@@ -1528,6 +1585,8 @@ export function fmtHit(hit, labelEntity, thresholdNames) {
         detail = `區間 ${c.zone || "?"}`;
       } else if (c.kind === "state") {
         detail = `${c.op === "ne" ? "≠" : "="} ${c.value}`;
+      } else if (c.kind === "attribute") {
+        detail = `${c.attr || "?"} ${c.op} ${targetText(c, thresholdNames)}`;
       } else {
         detail = `${c.op} ${targetText(c, thresholdNames)}`;
       }
@@ -1614,6 +1673,9 @@ export function fmtSnapshot(c, thresholdNames, labelSensor) {
   }
   if (c.kind === "state") {
     return `${sensor} ${c.op === "ne" ? "≠" : "="} ${c.value}（現值 ${c.current ?? "unknown"}）${mark}`;
+  }
+  if (c.kind === "attribute") {
+    return `${sensor} ${c.attr || "?"} ${c.op} ${targetText(c, thresholdNames)}（現值 ${c.current ?? "unknown"}）${mark}`;
   }
   return `${sensor} ${c.op} ${targetText(c, thresholdNames)}（現值 ${c.current ?? "unknown"}）${mark}`;
 }
