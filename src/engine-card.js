@@ -2183,15 +2183,18 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       .join(" ");
   }
 
-  /** Domain left-edge class (v0.21.0 V2): cover → dom-c (blue), other
-   *  actuation targets → dom-s (orange). Group actions and non-actuation
+  /** Domain left-edge class (v0.21.0 V2, kind-based per the approved
+   *  mockup): cover kinds → dom-c (blue), device kinds → dom-s (orange) —
+   *  a device_turn_on aimed at a cover still shows the orange edge, so the
+   *  odd pairing stays visible at a glance (target-domain coloring would
+   *  paint it blue and hide the problem). Group actions and non-actuation
    *  kinds get no edge (the ▦ name / unique text already identifies them). */
   _badgeDomCls(a) {
-    if (!ACTUATION_KINDS.includes(a.kind)) return "";
     if (a.group) return "";
-    const dom = String(a.target || "").split(".")[0];
-    if (!dom) return "";
-    return dom === "cover" ? " dom-c" : " dom-s";
+    const k = String(a.kind || "");
+    if (k.startsWith("cover_")) return " dom-c";
+    if (k.startsWith("device_")) return " dom-s";
+    return "";
   }
 
   // ------------------------------------------------------------------ 總覽
