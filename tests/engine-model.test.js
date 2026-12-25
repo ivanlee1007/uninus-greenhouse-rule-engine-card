@@ -10,7 +10,7 @@ import {
   emptyStateCondition, emptyAction, emptyThreshold, emptyTarget, moveItem, moveRuleAcrossGroups,
   groupToSave, ruleToSave, actionToSave, thresholdToSave, condToSave,
   groupFromWs, ruleFromWs, thresholdCurrentValue, thresholdFromWs, thresholdSelectOptions, validateStaged,
-  validateStagedDetailed, summarizeValidation, entityCandidates,
+  validateStagedDetailed, summarizeValidation, actionTargetMismatch, entityCandidates,
   entDetailParts, entStateTone,
   epDomainLabel, epDomainIcon, epStateChip, epPushRecent, epSectionize,
   fmtHit, fmtActionStatus, isCutoffRecord, fmtCutoff, fmtDate, fmtSnapshot,
@@ -1664,4 +1664,122 @@ test("ruleBaseline / ruleDirtyJson: the decision-③ saved-only gate", () => {
   assert.equal(ruleDirtyJson({ ...r, _seq: 9, _jsonMode: true, _jsonText: "{", _dirty: true }, base), false);
   // id is part of the payload — losing it means nothing saved to test
   assert.equal(ruleDirtyJson({ ...r, id: "" }, base), true);
+});
+
+// ------------------------------------------------ v0.21.0 domain guard
+
+test("actionTargetMismatch: device kinds on cover are errors (production incident class)", () => {
+  const m = actionTargetMismatch({ kind: "device_turn_on", target: "cover.wai_zhe_yin_1" }, null);
+  assert.ok(m);
+  assert.equal(m.field, "target");
+  assert.ok(m.text.includes("no-op"));
+  assert.ok(m.text.includes("cover_open"));
+  assert.ok(m.text.includes("開啟設備"));
+  const m2 = actionTargetMismatch({ kind: "device_turn_off", target: "cover.x" }, null);
+  assert.ok(m2 && m2.text.includes("cover_close"));
+  const m3 = actionTargetMismatch({ kind: "device_toggle", target: "cover.x" }, null);
+  assert.ok(m3 && m3.text.includes("兩條規則"));
+});
+
+test("actionTargetMismatch: cover kinds on non-cover are errors", () => {
+  for (const kind of ["cover_open", "cover_close", "cover_stop", "cover_set_position"]) {
+    const m = actionTargetMismatch({ kind, target: "switch.pump_a" }, null);
+    assert.ok(m, kind);
+    assert.equal(m.field, "target");
+    assert.ok(m.text.includes("switch.pump_a"));
+  }
+});
+
+test("actionTargetMismatch: compatible pairs and exemptions pass", () => {
+  assert.equal(actionTargetMismatch({ kind: "cover_open", target: "cover.x" }, null), null);
+  assert.equal(actionTargetMismatch({ kind: "cover_close", target: "cover.x" }, null), null);
+  assert.equal(actionTargetMismatch({ kind: "device_turn_on", target: "switch.x" }, null), null);
+  assert.equal(actionTargetMismatch({ kind: "device_turn_off", target: "input_boolean.x" }, null), null);
+  assert.equal(actionTargetMismatch({ kind: "device_toggle", target: "fan.x" }, null), null);
+  // demand path routes by domain engine-side — exempt
+  assert.equal(actionTargetMismatch({ kind: "shared_demand_on", target: "cover.x" }, null), null);
+  assert.equal(actionTargetMismatch({ kind: "shared_demand_off", target: "switch.x" }, null), null);
+  // judgment kinds are out of scope
+  assert.equal(actionTargetMismatch({ kind: "service_call", service: "notify.x" }, null), null);
+  assert.equal(actionTargetMismatch({ kind: "fire_event", event_type: "e" }, null), null);
+  // no target/group → nothing to check (existence is validated elsewhere)
+  assert.equal(actionTargetMismatch({ kind: "cover_open" }, null), null);
+  // unparseable target → never flag on format alone
+  assert.equal(actionTargetMismatch({ kind: "cover_open", target: "no-dot" }, null), null);
+  assert.equal(actionTargetMismatch(null, null), null);
+});
+
+test("actionTargetMismatch: group actions expand members (decision B — any mismatch)", () => {
+  const eg = new Map([["g1", ["cover.a", "switch.b"]], ["g2", ["cover.a", "cover.b"]]]);
+  // device kind: the COVER member is the offender (turn-on is a no-op on covers)
+  const m = actionTargetMismatch({ kind: "device_turn_on", group: "g1" }, eg);
+  assert.ok(m);
+  assert.equal(m.field, "group");
+  assert.ok(m.text.includes("cover.a"));
+  assert.ok(!m.text.includes("switch.b"));
+  // cover kind: the SWITCH member is the offender
+  const m2 = actionTargetMismatch({ kind: "cover_open", group: "g1" }, eg);
+  assert.ok(m2 && m2.text.includes("switch.b"));
+  assert.ok(!m2.text.includes("cover.a"));
+  // all-cover group + cover kind → clean
+  assert.equal(actionTargetMismatch({ kind: "cover_open", group: "g2" }, eg), null);
+  // all-cover group + device kind → error listing both members
+  const m3 = actionTargetMismatch({ kind: "device_turn_on", group: "g2" }, eg);
+  assert.ok(m3 && m3.text.includes("cover.a") && m3.text.includes("cover.b"));
+  // unknown group → existence is validated elsewhere; no double flag
+  assert.equal(actionTargetMismatch({ kind: "device_turn_on", group: "nope" }, eg), null);
+  // no map (legacy staged shape) → skip expansion
+  assert.equal(actionTargetMismatch({ kind: "device_turn_on", group: "g1" }, null), null);
+});
+
+test("validateStagedDetailed: mismatch blocks save with located, groupable errors", () => {
+  const staged = {
+    thresholds: [],
+    entityGroups: [],
+    groups: [{
+      id: "g1", name: "G", auto_master: true,
+      rules: [{
+        id: "r1", name: "R", enabled: true, trigger: "level", cooldown: 0,
+        duration_seconds: 0,
+        conditions: { logic: "all", children: [] },
+        actions: [
+          { kind: "device_turn_on", target: "cover.x", delay_after: 0, on_failure: "stop" },
+          { kind: "device_turn_on", target: "cover.y", delay_after: 0, on_failure: "stop" },
+        ],
+      }],
+    }],
+  };
+  const all = validateStagedDetailed(staged);
+  const errs = all.filter((e) => e.scope === "action");
+  assert.equal(errs.length, 2);
+  assert.equal(errs[0].field, "target");
+  assert.equal(errs[0].ai, 0);
+  assert.equal(errs[1].ai, 1);
+  assert.ok(errs[0].text.startsWith("群組 #1 規則 #1 動作 #1："));
+  // fixed tail groups the repeats into one ×2 summary row (decision A)
+  const grp = summarizeValidation(all).find((s) => s.reason.includes("no-op"));
+  assert.ok(grp);
+  assert.equal(grp.count, 2);
+});
+
+test("validateStagedDetailed: group member mismatch flows through egMembers", () => {
+  const staged = {
+    thresholds: [],
+    entityGroups: [{ id: "eg1", name: "遮陰群組", members: ["cover.a", "switch.b"] }],
+    groups: [{
+      id: "g1", name: "G", auto_master: true,
+      rules: [{
+        id: "r1", name: "R", enabled: true, trigger: "level", cooldown: 0,
+        duration_seconds: 0,
+        conditions: { logic: "all", children: [] },
+        actions: [
+          { kind: "cover_open", group: "eg1", delay_after: 0, on_failure: "stop" },
+        ],
+      }],
+    }],
+  };
+  const errs = validateStagedDetailed(staged).filter((e) => e.scope === "action");
+  assert.equal(errs.length, 1);
+  assert.equal(errs[0].field, "group");
+  assert.ok(errs[0].text.includes("switch.b"));
 });

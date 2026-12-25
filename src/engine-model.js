@@ -852,7 +852,93 @@ function validateNode(node, tag, errors, loc) {
   children.forEach((c, ci) => validateCond(c, `${tag} 條件 #${ci + 1}`, errors, { ...loc, ci, ciPath: [ci] }));
 }
 
-function validateAction(a, tag, errors, loc, egIds) {
+// ---------- v0.21.0: action kind ↔ target domain compatibility ----------
+// homeassistant.turn_on/turn_off/toggle do not drive cover.* targets — the
+// current core silently no-ops them (system_log warning "does not support
+// entities cover.X"; no exception reaches the engine), and cover services
+// do not drive non-cover targets. A saved rule with a mismatched pair
+// records executed forever (feedback waits for a state the target's domain
+// never reports) without ever moving the device — the production
+// 開啟外遮陰(1區) incident (2026-12-25): every recorded fire was
+// executed+unconfirmed while the shade stayed closed. Card-side guard per
+// the 2026-12-25 deliberation (decision A hard-block, B any-member); the
+// engine dispatch path is unchanged (an engine-side twin is a v0.9 candidate).
+const COVER_ACTION_KINDS = [
+  "cover_open", "cover_close", "cover_stop", "cover_set_position",
+];
+const DEVICE_ACTION_KINDS = [
+  "device_turn_on", "device_turn_off", "device_toggle",
+];
+
+/** entity_id → domain prefix; "" when unparseable (no dot). */
+function targetDomain(entityId) {
+  const s = String(entityId || "");
+  const i = s.indexOf(".");
+  return i > 0 ? s.slice(0, i) : "";
+}
+
+/**
+ * Kind↔target compatibility for one staged action. Returns null when
+ * compatible or not checkable; otherwise {field, text} — the card renders
+ * text after the location tag, and summarizeValidation groups on the part
+ * after the last "：" (fixed tails group repeats; the production incident's
+ * two actions collapse into one ×2 row).
+ * - device_* on cover.* → error (core no-op — the incident class)
+ * - cover_* on non-cover → error (cover services do not drive those)
+ * - shared_demand_* → exempt (the demand path routes by domain:
+ *   demand_drive_service maps cover → open_cover/close_cover)
+ * - group actions → members expand; ANY bad member = error (decision B)
+ * - existence is NOT checked (targets may be created later; unknown or
+ *   unparseable domains never flag — false positives are worse here)
+ */
+export function actionTargetMismatch(a, egMembers) {
+  if (!a) return null;
+  const kind = String(a.kind || "");
+  const isCoverKind = COVER_ACTION_KINDS.includes(kind);
+  const isDeviceKind = DEVICE_ACTION_KINDS.includes(kind);
+  if (!isCoverKind && !isDeviceKind) return null; // demand/service/event exempt
+  const label = ACTION_LABELS[kind] || kind;
+  const bad = (ent) => {
+    const dom = targetDomain(ent);
+    if (!dom) return false;
+    return isCoverKind ? dom !== "cover" : dom === "cover";
+  };
+  const target = String(a.target || "").trim();
+  if (target) {
+    if (!bad(target)) return null;
+    if (isDeviceKind) {
+      const fix = kind === "device_turn_on"
+        ? "請改用「開啟 cover」（cover_open）"
+        : kind === "device_turn_off"
+          ? "請改用「關閉 cover」（cover_close）"
+          : "cover 無切換對應——請拆成「開啟 cover」／「關閉 cover」兩條規則";
+      return {
+        field: "target",
+        text: `${label} 對 ${targetDomain(target)} 實體是 no-op（HA 核心靜默忽略、設備永不動作、回授永 unconfirmed）；${fix}`,
+      };
+    }
+    return {
+      field: "target",
+      text: `${label} 只能驅動 cover 實體（目前目標 ${target} 派工時不會有任何動作）；請改選 cover 目標或改用設備動作`,
+    };
+  }
+  const grp = String(a.group || "").trim();
+  if (grp && egMembers instanceof Map) {
+    const bads = (egMembers.get(grp) || []).filter(bad);
+    if (bads.length) {
+      const why = isDeviceKind
+        ? "turn 類服務對 cover 成員是 no-op"
+        : "cover 動作無法驅動非 cover 成員";
+      return {
+        field: "group",
+        text: `實體群組「${grp}」成員 ${bads.join("、")} 不相容（${why}）；請改選全相容群組或拆分`,
+      };
+    }
+  }
+  return null;
+}
+
+function validateAction(a, tag, errors, loc, egIds, egMembers) {
   if (!ACTION_KINDS.includes(a.kind)) {
     errors.push({ ...loc, field: "kind", text: `${tag}：動作類型無效` });
     return;
@@ -894,6 +980,10 @@ function validateAction(a, tag, errors, loc, egIds) {
   if (!ON_FAILURE_MODES.includes(a.on_failure)) {
     errors.push({ ...loc, field: "on_failure", text: `${tag}：on_failure 無效` });
   }
+  // v0.21.0: kind↔target domain compatibility (decision A hard-block,
+  // decision B any-member) — the production 開啟外遮陰 incident class.
+  const mm = actionTargetMismatch(a, egMembers);
+  if (mm) errors.push({ ...loc, field: mm.field, text: `${tag}：${mm.text}` });
 }
 
 /** Client-side pre-validation before save, returning STRUCTURED errors.
@@ -909,6 +999,14 @@ export function validateStagedDetailed(staged) {
   // legacy staged shape without entityGroups).
   const egList = Array.isArray(staged.entityGroups) ? staged.entityGroups : null;
   const egIds = egList ? new Set(egList.map((g) => String((g || {}).id || ""))) : null;
+  // v0.21.0: gid → members for the domain guard's group expansion.
+  const egMembers = new Map();
+  if (egList) {
+    for (const g of egList) {
+      const n = normalizeEntityGroup(g);
+      if (n.id) egMembers.set(n.id, n.members || []);
+    }
+  }
   if (egList) {
     const seenIds = new Set();
     egList.forEach((g, ei) => {
@@ -959,7 +1057,7 @@ export function validateStagedDetailed(staged) {
       }
       validateNode(r.conditions, tag, errors, { scope: "condition", gi, ri });
       (r.actions || []).forEach((a, ai) => {
-        validateAction(a, `${tag} 動作 #${ai + 1}`, errors, { scope: "action", gi, ri, ai }, egIds);
+        validateAction(a, `${tag} 動作 #${ai + 1}`, errors, { scope: "action", gi, ri, ai }, egIds, egMembers);
       });
     });
     // Duplicate guard (v0.6.0): the 複製 button starts an identical copy for

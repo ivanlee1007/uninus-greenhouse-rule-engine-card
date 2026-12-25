@@ -73,7 +73,7 @@ import {
   thresholdCurrentValue,
   thresholdSelectOptions,
   thresholdToSave,
-  validateStagedDetailed, summarizeValidation,
+  validateStagedDetailed, summarizeValidation, actionTargetMismatch,
   condAtPath, condParentAt, insertCondAt, removeCondAt, effectiveAutoSaveDelay,
   moveCondAt, canMoveCondTo,
   entityCandidates, SENSOR_PICKER_DOMAINS, ACT_PICKER_DOMAINS,
@@ -310,6 +310,12 @@ const STYLES = `
   .rc .badge.stop { color: #e6c07b; border-color: #8a6d2f; background: #262013; }
   .rc .badge.cut { color: #ff9d9d; border-color: #b71c1c; background: #2a1518; font-weight: 700; }
   .rc .badge.svc { color: #9fb0c0; border-color: #4a505c; background: transparent; }
+  /* v0.21.0: domain-color left edge on actuation badges (deliberation V2 —
+     color is a pre-attentive cue; cover blue vs device orange is the safest
+     color-vision-diversity axis; polarity backgrounds stay unchanged).
+     Same inset technique as the tr-invalid row marker. */
+  .rc .badge.dom-c { box-shadow: inset 3px 0 0 #4fc3f7; }
+  .rc .badge.dom-s { box-shadow: inset 3px 0 0 #ffb74d; }
   .rc .badge.lane-c { color: #e0b341; border-color: #8a6d2f; background: #262013; }
   .rc .badge.lane-j { color: #6db3f2; border-color: #2f5d8a; background: #14202a; }
   .rc .audit { color: var(--secondary-text-color, #7d8b99); font-size: 11.5px; white-space: nowrap; }
@@ -2143,6 +2149,17 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     return n.name || n.id;
   }
 
+  /** gid → member entity_ids — the v0.21.0 domain guard expands group
+   *  actions through this map (decision B: any bad member = error). */
+  _egMembers() {
+    const map = new Map();
+    for (const g of this._staged.entityGroups || []) {
+      const n = normalizeEntityGroup(g);
+      if (n.id) map.set(n.id, n.members || []);
+    }
+    return map;
+  }
+
   _actBadges(r) {
     const acts = r.actions || [];
     if (!acts.length) return `<span class="audit">—</span>`;
@@ -2157,9 +2174,24 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
               : ACTUATION_KINDS.includes(a.kind) && a.target
                 ? this._entLabel(a.target)
                 : `<span class="audit">${esc(a.target || a.service || a.event_type || "")}</span>`;
-        return `<span class="badge ${this._badgeClass(a.kind)}">${esc(lbl)}</span>${recOnly}`;
+        // v0.21.0 (decision C=V2): domain-color left edge — cover blue,
+        // other actuation targets orange; group/non-actuation get no edge.
+        // The tooltip always carries the full kind name (final confirm).
+        const tip = `${ACTION_LABELS[a.kind] || a.kind}（${a.kind}）`;
+        return `<span class="badge ${this._badgeClass(a.kind)}${this._badgeDomCls(a)}" title="${esc(tip)}">${esc(lbl)}</span>${recOnly}`;
       })
       .join(" ");
+  }
+
+  /** Domain left-edge class (v0.21.0 V2): cover → dom-c (blue), other
+   *  actuation targets → dom-s (orange). Group actions and non-actuation
+   *  kinds get no edge (the ▦ name / unique text already identifies them). */
+  _badgeDomCls(a) {
+    if (!ACTUATION_KINDS.includes(a.kind)) return "";
+    if (a.group) return "";
+    const dom = String(a.target || "").split(".")[0];
+    if (!dom) return "";
+    return dom === "cover" ? " dom-c" : " dom-s";
   }
 
   // ------------------------------------------------------------------ 總覽
@@ -2544,6 +2576,14 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           <span class="muted">資料（每行 key=value；可用佔位符 ${PLACEHOLDER_KEYS.map((k) => `{${k}}`).join(" ")}）</span>
           <textarea class="txa" data-act="a-data" data-gi="${gi}" data-i="${ri}" data-j="${j}" placeholder="message={sensor} 現值 {value}">${esc(formatDataLines(a.data))}</textarea>
         </div>`;
+      }
+      // v0.21.0: live kind↔target domain hint — the SAME pure function as
+      // save validation (single source). The kind select and target picker
+      // are structural (re-render) operations, so this updates live without
+      // violating the focus-preserving-keystroke discipline.
+      const mmLive = actionTargetMismatch(a, this._egMembers());
+      if (mmLive) {
+        html += `<div style="flex-basis:100%"><span class="field-err">⚠ ${esc(mmLive.text)}</span></div>`;
       }
       html += `</div>`;
     });
