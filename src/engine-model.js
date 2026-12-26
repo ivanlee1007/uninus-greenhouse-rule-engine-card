@@ -1742,6 +1742,17 @@ export function fmtDate(ts, full = false) {
   return `${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
+/** v0.26.0: HH:MM:SS local-time part of an epoch-seconds timestamp — the
+ *  records tab's 時間 column (single source; the card's _fmtClock delegates
+ *  here so the search haystack and the displayed string can never drift).
+ *  "—" for a missing ts, same convention as fmtDate. */
+export function fmtClock(ts) {
+  if (!ts) return "—";
+  const d = new Date(ts * 1000);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
 export function fmtCutoff(cutoff) {
   const elapsed = Math.round(Number(cutoff.elapsed) || 0);
   const limit = Math.round(Number(cutoff.limit) || 0);
@@ -1768,6 +1779,70 @@ export function fmtSnapshot(c, thresholdNames, labelSensor) {
     return `${sensor} ${c.attr || "?"} ${c.op} ${targetText(c, thresholdNames)}（現值 ${c.current ?? "unknown"}）${mark}`;
   }
   return `${sensor} ${c.op} ${targetText(c, thresholdNames)}（現值 ${c.current ?? "unknown"}）${mark}`;
+}
+
+// ------------------------------------------------- records search (v0.26.0)
+// String search for the 紀錄 tab. The haystack is built from everything the
+// row DISPLAYS plus the raw identifiers behind it, so a query can hit either
+// the zh-Hant label or the machine token: group/rule names, verdict + lane +
+// edge badges, condition snapshot lines (threshold names resolved), action
+// dispatch lines, cutoff line, repeat count and the date/time strings. Pure
+// and DOM-free — the card only wires the input and re-renders.
+
+/** One condition snapshot line's searchable text (same fields as
+ *  fmtSnapshot, without the ✓/✗ mark — searching for a mark is not a
+ *  thing). Internal helper; recordHaystack is the public entry. */
+function condHaystack(c, thresholdNames) {
+  const cc = c || {};
+  const t = cc.target || {};
+  const parts = [
+    cc.sensor,
+    cc.kind === "band" ? `區間 ${cc.zone || "?"}` : `${cc.op || ""}`,
+    t.threshold_id, t.entity,
+    t.value !== "" && t.value != null ? t.value : "",
+    cc.value != null ? cc.value : "",
+    cc.attr || "",
+    cc.current != null ? cc.current : "",
+  ];
+  if (thresholdNames && t.threshold_id && thresholdNames[t.threshold_id]) {
+    parts.push(thresholdNames[t.threshold_id]);
+  }
+  return parts.filter((x) => x != null && x !== "").join(" ");
+}
+
+/** Searchable text of one record (see the section note above). */
+export function recordHaystack(rec, thresholdNames) {
+  const r = rec || {};
+  const parts = [
+    r.group, r.rule, r.rule_id,
+    r.lane === "control" ? "控制" : r.lane === "judgment" ? "研判" : r.lane,
+    r.edge ? "邊緣" : "",
+    isCutoffRecord(r) ? "截止" : r.cooldown_skipped ? "cooldown 跳過" : "命中",
+    fmtDate(r.ts), fmtDate(r.ts, true), fmtClock(r.ts),
+    r.repeat_count > 1 ? `×${r.repeat_count}` : "",
+  ];
+  for (const c of r.conditions || []) parts.push(condHaystack(c, thresholdNames));
+  for (const a of r.actions || []) {
+    const aa = a || {};
+    parts.push(
+      aa.kind, ACTION_LABELS[aa.kind] || "", aa.target, aa.service, aa.event_type,
+      aa.status, STATUS_LABELS[aa.status] || "", aa.feedback,
+      FEEDBACK_LABELS[aa.feedback] || "", aa.detail,
+      Array.isArray(aa.members)
+        ? aa.members.map((m) => (m && m.target) || "").join(" ")
+        : "",
+    );
+  }
+  if (isCutoffRecord(r)) parts.push(fmtCutoff(r.cutoff));
+  return parts.filter((x) => x != null && x !== "").join(" ").toLowerCase();
+}
+
+/** Case-insensitive substring match of a record against the search query.
+ *  Empty/whitespace-only query matches everything (the filter is off). */
+export function recordMatchesQuery(rec, query, thresholdNames) {
+  const q = String(query == null ? "" : query).trim().toLowerCase();
+  if (!q) return true;
+  return recordHaystack(rec, thresholdNames).includes(q);
 }
 
 // ------------------------------------------------------- test-fire (v0.20.0)

@@ -44,6 +44,7 @@ import {
   fireDelayRemainSec,
   fireElapsedSec,
   fmtActionStatus,
+  fmtClock,
   fmtCutoff,
   fmtDate,
   fmtFireStepDetail,
@@ -62,6 +63,7 @@ import {
   parseClaimConflict,
   parseDataLines,
   replaceImportGate, REPLACE_CONFIRM_TOKEN,
+  recordMatchesQuery,
   opLabel, fmtOpUser, opIsError, fmtOpDetail,
   resetActionDataForKind,
   ruleBaseline,
@@ -502,6 +504,9 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._opsShown = 20;
     this._demands = [];
     this._recFilter = "all";
+    // v0.26.0: records-tab string search (in-memory, per session — the
+    // 規則鏈 -filter box is the same kind of transient view state).
+    this._recQuery = "";
     this._faultEntities = {};
     this._ioImport = null;
     this._ioScope = "all"; // "all" | "one" | "custom"
@@ -517,7 +522,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     this._picker = null; // {kind, gi, ri, j, t, query, domain}
     this._manualEnt = null; // field key currently in manual entity_id input mode
     this._manualPrev = ""; // staged value before entering manual mode (Esc restores)
-    this._refocus = null; // "q" | "sq"
+    this._refocus = null; // "q" | "sq" | "recq"
     this._validation = [];
     this._showValidation = false;
     this._scrollTo = null;
@@ -1963,8 +1968,8 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       });
     }
     if (this._refocus) {
-      const sel = this._refocus === "q" ? '[data-act="q"]' : '[data-act="sq"]';
-      const n = this._el.querySelector(sel);
+      const sel = { q: '[data-act="q"]', sq: '[data-act="sq"]', recq: '[data-act="rec-q"]' }[this._refocus];
+      const n = sel && this._el.querySelector(sel);
       if (n) {
         n.focus();
         n.setSelectionRange(n.value.length, n.value.length);
@@ -2030,10 +2035,9 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
   }
 
   _fmtClock(ts) {
-    if (!ts) return "—";
-    const d = new Date(ts * 1000);
-    const p = (n) => String(n).padStart(2, "0");
-    return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+    // v0.26.0: delegates to the model twin so the records search haystack
+    // and the 時間 column can never drift apart.
+    return fmtClock(ts);
   }
 
   _fmtStamp() {
@@ -2849,13 +2853,15 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
   // ------------------------------------------------------------------ 紀錄
   _renderRecordsTab() {
     const flt = this._recFilter;
+    const q = this._recQuery;
+    const thn = this._thrNames();
     const all = this._records || [];
     const list = all.filter((r) => {
-      if (flt === "hits") return !r.cooldown_skipped && !isCutoffRecord(r);
-      if (flt === "cooldown") return !!r.cooldown_skipped;
-      if (flt === "cutoff") return isCutoffRecord(r);
-      if (flt === "actions") return (r.actions || []).length > 0;
-      return true;
+      if (flt === "hits" && (r.cooldown_skipped || isCutoffRecord(r))) return false;
+      if (flt === "cooldown" && !r.cooldown_skipped) return false;
+      if (flt === "cutoff" && !isCutoffRecord(r)) return false;
+      if (flt === "actions" && !(r.actions || []).length) return false;
+      return recordMatchesQuery(r, q, thn);
     });
     let html = `<div class="fbar">
       <button data-act="rec-filter" data-f="all" class="btn ${flt === "all" ? "" : "sec"}">全部</button>
@@ -2863,12 +2869,13 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       <button data-act="rec-filter" data-f="cooldown" class="btn ${flt === "cooldown" ? "" : "sec"}">cooldown 抑制</button>
       <button data-act="rec-filter" data-f="cutoff" class="btn ${flt === "cutoff" ? "" : "sec"}">截止</button>
       <button data-act="rec-filter" data-f="actions" class="btn ${flt === "actions" ? "" : "sec"}">動作</button>
+      <input data-act="rec-q" value="${esc(q)}" placeholder="搜尋：群組／規則／條件／動作／日期…" title="字串搜尋（不分大小寫）：比對群組、規則、條件快照、動作派工結果與日期時間" style="width:250px">
       <span class="count">${list.length} / ${all.length} 筆</span>
       <button data-act="rec-refresh" class="btn sec">重新整理</button>
     </div>`;
     html += `<table class="ft"><thead><tr><th>#</th><th>日期</th><th>時間</th><th>群組／規則</th><th>研判</th><th>條件快照</th><th>動作（派工結果）</th></tr></thead><tbody>`;
     list.forEach((r, i) => {
-      const conds = (r.conditions || []).map((c) => `<div class="kv">${esc(fmtSnapshot(c, this._thrNames()))}</div>`).join("");
+      const conds = (r.conditions || []).map((c) => `<div class="kv">${esc(fmtSnapshot(c, thn))}</div>`).join("");
       const isCut = isCutoffRecord(r);
       const badge = isCut
         ? `<span class="badge cut">截止</span>`
@@ -2894,7 +2901,13 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       </tr>`;
     });
     if (!list.length) {
-      html += `<tr><td colspan="7" class="muted" style="padding:10px">尚無紀錄——命中（含 cooldown 抑制與截止）會進入環形緩衝。</td></tr>`;
+      const qs = String(q || "").trim();
+      const msg = !all.length
+        ? "尚無紀錄——命中（含 cooldown 抑制與截止）會進入環形緩衝。"
+        : qs
+          ? `沒有符合「${esc(qs)}」的紀錄——換個關鍵字，或清除搜尋。`
+          : "沒有符合目前類型的紀錄——切換回「全部」看看。";
+      html += `<tr><td colspan="7" class="muted" style="padding:10px">${msg}</td></tr>`;
     }
     html += `</tbody></table>`;
     return html;
@@ -4448,6 +4461,24 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
             this._render();
           });
           break;
+        case "rec-q": {
+          // v0.26.0: records string search. IME-safe: while a composition
+          // is in flight (zh-Hant input is the primary use here) the
+          // re-render is skipped — it would destroy the composing input —
+          // and applied once on compositionend. _refocus restores focus
+          // and the caret (same pattern as the 規則鏈 -filter box).
+          const applyRecQ = () => {
+            this._recQuery = node.value;
+            this._refocus = "recq";
+            this._render();
+          };
+          node.addEventListener("input", (ev) => {
+            if (ev.isComposing) return;
+            applyRecQ();
+          });
+          node.addEventListener("compositionend", applyRecQ);
+          break;
+        }
         case "rec-refresh":
           node.addEventListener("click", () => this._loadState());
           break;

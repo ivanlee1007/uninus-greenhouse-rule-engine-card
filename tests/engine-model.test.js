@@ -14,7 +14,8 @@ import {
   conditionDomainMismatch, smartDefaultCondition, CONDITION_PICKER_DOMAINS, entityCandidates,
   entDetailParts, entStateTone,
   epDomainLabel, epDomainIcon, epStateChip, epPushRecent, epSectionize,
-  fmtHit, fmtActionStatus, isCutoffRecord, fmtCutoff, fmtDate, fmtSnapshot,
+  fmtHit, fmtActionStatus, isCutoffRecord, fmtCutoff, fmtDate, fmtClock, fmtSnapshot,
+  recordHaystack, recordMatchesQuery,
   feedbackExpectedState, fireActionWhat, fmtFireStepStatus, fmtFireStepDetail,
   fireElapsedSec, fireDelayRemainSec, ruleBaseline, ruleDirtyJson,
   fmtDemand, demandMemberText,
@@ -2044,4 +2045,101 @@ test("v0.25.0 operation-audit helpers: labels, user, result, detail summaries", 
   assert.equal(fmtOpDetail({ op: "storage_reset", detail: {} }), "");
   assert.equal(fmtOpDetail({ op: "future_op", detail: { a: 1 } }), "a=1");
   assert.equal(fmtOpDetail(null), "");
+});
+// ------------------------------------------------- records search (v0.26.0)
+
+test("fmtClock: HH:MM:SS local part, em-dash for missing ts", () => {
+  // Build the expectation with the same Date logic so the test is TZ-proof.
+  const ts = Math.floor(new Date(2026, 11, 26, 14, 32, 9).getTime() / 1000);
+  const d = new Date(ts * 1000);
+  const p = (n) => String(n).padStart(2, "0");
+  assert.equal(fmtClock(ts), `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`);
+  assert.equal(fmtClock(0), "\u2014");
+  assert.equal(fmtClock(null), "\u2014");
+});
+
+test("recordHaystack: covers displayed fields + raw ids, lowercased", () => {
+  const thn = { th1: "\u5c55\u958b\u9580\u6abb" };
+  const rec = {
+    ts: 1766797929,
+    group: "\u4e0b\u6372\u63da",
+    rule: "\u5317\u98a8\u95dc\u9589",
+    rule_id: "r-north-close",
+    lane: "control",
+    edge: true,
+    repeat_count: 3,
+    conditions: [
+      { kind: "compare", sensor: "sensor.wind_dir", op: "eq", target: { threshold_id: "th1" }, current: 5, matched: true },
+      { kind: "state", sensor: "sensor.rain_state", op: "eq", value: "\u6c92\u4e0b\u96e8", current: "\u6c92\u4e0b\u96e8", matched: true },
+    ],
+    actions: [
+      { kind: "cover_close", target: "cover.xia_juan_yang_bei_1", status: "executed", feedback: "confirmed" },
+      { kind: "fire_event", event_type: "uninus_test", status: "record-only", detail: "D5 off" },
+    ],
+  };
+  const hay = recordHaystack(rec, thn);
+  // Displayed zh-Hant fields
+  assert.ok(hay.includes("\u4e0b\u6372\u63da"));          // group
+  assert.ok(hay.includes("\u5317\u98a8\u95dc\u9589"));  // rule name
+  assert.ok(hay.includes("\u63a7\u5236"));                // lane label
+  assert.ok(hay.includes("\u908a\u7de3"));                // edge badge
+  assert.ok(hay.includes("\u547d\u4e2d"));                // verdict badge
+  assert.ok(hay.includes(thn.th1));                              // threshold name present
+  assert.ok(hay.includes("\u5df2\u57f7\u884c"));                 // STATUS_LABELS.executed
+  // Raw machine tokens
+  assert.ok(hay.includes("r-north-close"));
+  assert.ok(hay.includes("sensor.wind_dir"));
+  assert.ok(hay.includes("th1"));
+  assert.ok(hay.includes("cover.xia_juan_yang_bei_1"));
+  assert.ok(hay.includes("uninus_test"));
+  assert.ok(hay.includes("executed"));
+  assert.ok(hay.includes("record-only"));
+  assert.ok(hay.includes("d5 off"));
+  // Date/time strings + repeat count
+  assert.ok(hay.includes(fmtDate(rec.ts)));
+  assert.ok(hay.includes(fmtDate(rec.ts, true)));
+  assert.ok(hay.includes(fmtClock(rec.ts)));
+  assert.ok(hay.includes("\u00d73"));
+  // Lowercased overall
+  assert.equal(hay, hay.toLowerCase());
+});
+
+test("recordHaystack: cutoff + cooldown rows carry their badge lines", () => {
+  const cut = { ts: 1766797929, group: "g", rule: "r", cutoff: { elapsed: 700, limit: 600, exceeded_by: 100 } };
+  const h1 = recordHaystack(cut, null);
+  assert.ok(h1.includes("\u622a\u6b62"));                       // cutoff badge
+  assert.ok(h1.includes(fmtCutoff(cut.cutoff)));                  // cutoff detail line
+  const cd = { ts: 1766797929, group: "g", rule: "r", cooldown_skipped: true };
+  const h2 = recordHaystack(cd, null);
+  assert.ok(h2.includes("cooldown \u8df3\u904e"));              // cooldown badge
+  assert.ok(!h2.includes("\u547d\u4e2d"));                      // not the hit badge
+});
+
+test("recordHaystack: null-safe on missing fields", () => {
+  assert.doesNotThrow(() => recordHaystack(null, null));
+  assert.doesNotThrow(() => recordHaystack({}, null));
+  assert.doesNotThrow(() => recordHaystack({ conditions: [null], actions: [null] }, null));
+  assert.doesNotThrow(() => recordMatchesQuery(null, "x", null));
+});
+
+test("recordMatchesQuery: empty query matches all; substring is case-insensitive", () => {
+  const rec = { ts: 1766797929, group: "\u4e0b\u6372\u63da", rule: "R", conditions: [], actions: [] };
+  assert.ok(recordMatchesQuery(rec, "", null));
+  assert.ok(recordMatchesQuery(rec, "   ", null));
+  assert.ok(recordMatchesQuery(rec, null, null));
+  assert.ok(recordMatchesQuery(rec, "\u4e0b\u6372\u63da", null));   // zh-Hant substring
+  assert.ok(recordMatchesQuery(rec, "r", null));                       // case-insensitive latin
+  assert.ok(!recordMatchesQuery(rec, "\u4e0a\u6372\u63da", null));  // no false hit
+});
+
+test("recordMatchesQuery: threshold NAME resolves, raw id also matches", () => {
+  const thn = { th1: "\u9ad8\u6eab\u9580\u6abb" };
+  const rec = {
+    ts: 1, group: "g", rule: "r",
+    conditions: [{ kind: "compare", sensor: "sensor.t", op: "gt", target: { threshold_id: "th1" }, current: 30, matched: true }],
+    actions: [],
+  };
+  assert.ok(recordMatchesQuery(rec, "\u9ad8\u6eab\u9580\u6abb", thn)); // displayed name
+  assert.ok(recordMatchesQuery(rec, "th1", thn));                          // raw id fallback
+  assert.ok(recordMatchesQuery(rec, "30", thn));                           // current value
 });
