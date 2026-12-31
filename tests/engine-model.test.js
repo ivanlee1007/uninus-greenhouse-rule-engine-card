@@ -15,7 +15,7 @@ import {
   entDetailParts, entStateTone,
   epDomainLabel, epDomainIcon, epStateChip, epPushRecent, epSectionize,
   fmtHit, fmtActionStatus, isCutoffRecord, fmtCutoff, fmtDate, fmtClock, fmtSnapshot,
-  recordHaystack, recordMatchesQuery,
+  recordHaystack, recordMatchesQuery, recordKind,
   feedbackExpectedState, fireActionWhat, fmtFireStepStatus, fmtFireStepDetail,
   fireElapsedSec, fireDelayRemainSec, ruleBaseline, ruleDirtyJson,
   fmtDemand, demandMemberText,
@@ -2113,6 +2113,32 @@ test("recordHaystack: cutoff + cooldown rows carry their badge lines", () => {
   const h2 = recordHaystack(cd, null);
   assert.ok(h2.includes("cooldown \u8df3\u904e"));              // cooldown badge
   assert.ok(!h2.includes("\u547d\u4e2d"));                      // not the hit badge
+});
+
+test("recordKind: cutoff structural first, engine record_kind, legacy fallback", () => {
+  assert.equal(recordKind({ cutoff: { elapsed: 700, limit: 600, exceeded_by: 100 } }), "cutoff");
+  assert.equal(recordKind({ record_kind: "reassert" }), "reassert");
+  assert.equal(recordKind({ record_kind: "gated" }), "gated");
+  assert.equal(recordKind({ record_kind: "cooldown_skip" }), "cooldown_skip");
+  assert.equal(recordKind({ cutoff: { elapsed: 1 }, record_kind: "reassert" }), "cutoff");
+  assert.equal(recordKind({ cooldown_skipped: true }), "cooldown_skip");
+  assert.equal(recordKind({}), "fire");
+  assert.equal(recordKind(null), "fire");
+});
+
+test("recordHaystack + recordMatchesQuery: 補觸發／僅記錄 category tokens", () => {
+  const base = { ts: 1766797929, group: "上捲揚", rule: "開啟上捲揚(3區)" };
+  const re = { ...base, record_kind: "reassert" };
+  const gt = { ...base, record_kind: "gated" };
+  const plain = { ...base, record_kind: "fire" };
+  assert.ok(recordHaystack(re, null).includes("補觸發"));
+  assert.ok(recordHaystack(gt, null).includes("僅記錄"));
+  assert.ok(!recordHaystack(plain, null).includes("補觸發"));
+  assert.ok(!recordHaystack(plain, null).includes("僅記錄"));
+  assert.ok(recordMatchesQuery(re, "補觸發", null));
+  assert.ok(!recordMatchesQuery(plain, "補觸發", null));
+  assert.ok(recordMatchesQuery(gt, "僅記錄", null));
+  assert.ok(!recordMatchesQuery(re, "僅記錄", null));
 });
 
 test("recordHaystack: null-safe on missing fields", () => {

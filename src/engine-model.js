@@ -1727,6 +1727,23 @@ export function isCutoffRecord(rec) {
   return !!(rec && rec.cutoff);
 }
 
+/** Unified record category (v0.27.0 — engine v0.14.0+). Priority: the
+ *  structural cutoff verdict first (the executor appends `cutoff` to the
+ *  stored record after dispatch), then the engine's build-time
+ *  `record_kind`, then legacy derivation for records written before
+ *  v0.14.0. Values: "fire" | "reassert" | "gated" | "cooldown_skip" |
+ *  "cutoff"; unknown future kinds pass through as-is (callers badge what
+ *  they know and ignore the rest). */
+export function recordKind(rec) {
+  const r = rec || {};
+  if (r.cutoff) return "cutoff";
+  if (r.record_kind) return r.record_kind;
+  return r.cooldown_skipped ? "cooldown_skip" : "fire";
+}
+
+export function recordIsReassert(rec) { return recordKind(rec) === "reassert"; }
+export function recordIsGated(rec) { return recordKind(rec) === "gated"; }
+
 /** zh-Hant summary of a cutoff record's verdict. */
 /** v0.18.2: date part of an epoch-seconds timestamp — the records tab's
  *  日期 column. Compact = MM-DD (the column); full = YYYY-MM-DD 星期X
@@ -1817,6 +1834,8 @@ export function recordHaystack(rec, thresholdNames) {
     r.group, r.rule, r.rule_id,
     r.lane === "control" ? "控制" : r.lane === "judgment" ? "研判" : r.lane,
     r.edge ? "邊緣" : "",
+    recordIsReassert(r) ? "補觸發" : "",
+    recordIsGated(r) ? "僅記錄" : "",
     isCutoffRecord(r) ? "截止" : r.cooldown_skipped ? "cooldown 跳過" : "命中",
     fmtDate(r.ts), fmtDate(r.ts, true), fmtClock(r.ts),
     r.repeat_count > 1 ? `×${r.repeat_count}` : "",

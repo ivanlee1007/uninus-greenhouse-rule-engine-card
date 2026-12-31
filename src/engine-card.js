@@ -63,6 +63,7 @@ import {
   parseClaimConflict,
   parseDataLines,
   replaceImportGate, REPLACE_CONFIRM_TOKEN,
+  recordIsGated, recordIsReassert,
   recordMatchesQuery,
   opLabel, fmtOpUser, opIsError, fmtOpDetail,
   resetActionDataForKind,
@@ -326,6 +327,9 @@ const STYLES = `
   .rc .badge.dom-s { box-shadow: inset 3px 0 0 #ffb74d; }
   .rc .badge.lane-c { color: #e0b341; border-color: #8a6d2f; background: #262013; }
   .rc .badge.lane-j { color: #6db3f2; border-color: #2f5d8a; background: #14202a; }
+  /* v0.27.0: state-aware re-assertion category badge (violet — distinct
+     from every existing hue in the badge palette). */
+  .rc .badge.reassert { color: #c9a7ff; border-color: #6d4d9e; background: #211830; }
   .rc .audit { color: var(--secondary-text-color, #7d8b99); font-size: 11.5px; white-space: nowrap; }
   .rc .sw { position: relative; width: 30px; height: 16px; display: inline-block; flex: 0 0 auto; }
   .rc .sw input { opacity: 0; width: 0; height: 0; position: absolute; }
@@ -2860,16 +2864,20 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       if (flt === "hits" && (r.cooldown_skipped || isCutoffRecord(r))) return false;
       if (flt === "cooldown" && !r.cooldown_skipped) return false;
       if (flt === "cutoff" && !isCutoffRecord(r)) return false;
+      if (flt === "reassert" && !recordIsReassert(r)) return false;
+      if (flt === "gated" && !recordIsGated(r)) return false;
       if (flt === "actions" && !(r.actions || []).length) return false;
       return recordMatchesQuery(r, q, thn);
     });
     let html = `<div class="fbar">
       <button data-act="rec-filter" data-f="all" class="btn ${flt === "all" ? "" : "sec"}">全部</button>
       <button data-act="rec-filter" data-f="hits" class="btn ${flt === "hits" ? "" : "sec"}">命中</button>
+      <button data-act="rec-filter" data-f="reassert" class="btn ${flt === "reassert" ? "" : "sec"}">補觸發</button>
+      <button data-act="rec-filter" data-f="gated" class="btn ${flt === "gated" ? "" : "sec"}">僅記錄</button>
       <button data-act="rec-filter" data-f="cooldown" class="btn ${flt === "cooldown" ? "" : "sec"}">cooldown 抑制</button>
       <button data-act="rec-filter" data-f="cutoff" class="btn ${flt === "cutoff" ? "" : "sec"}">截止</button>
       <button data-act="rec-filter" data-f="actions" class="btn ${flt === "actions" ? "" : "sec"}">動作</button>
-      <input data-act="rec-q" value="${esc(q)}" placeholder="搜尋：群組／規則／條件／動作／日期…" title="字串搜尋（不分大小寫）：比對群組、規則、條件快照、動作派工結果與日期時間" style="width:250px">
+      <input data-act="rec-q" value="${esc(q)}" placeholder="搜尋：群組／規則／條件／動作／日期…" title="字串搜尋（不分大小寫）：比對群組、規則、條件快照、動作派工結果、補觸發／僅記錄標記與日期時間" style="width:250px">
       <span class="count">${list.length} / ${all.length} 筆</span>
       <button data-act="rec-refresh" class="btn sec">重新整理</button>
     </div>`;
@@ -2882,6 +2890,15 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         : r.cooldown_skipped
           ? `<span class="badge stop">cooldown 跳過</span>`
           : `<span class="badge open">命中</span>`;
+      // v0.27.0: category badges for non-normal fires (engine v0.14.0+
+      // record_kind) — 補觸發 violet, 僅記錄 reuses the neutral svc style.
+      const kindBadges =
+        (recordIsReassert(r)
+          ? `<span class="badge reassert" title="狀態感知補觸發（引擎 v0.13.0+）：條件仍成立、但驅動目標處於相反既定狀態——引擎依 cooldown 補償觸發。開關：引擎 Options 的 reassert_enabled（v0.14.0 起預設關閉，需手動開啟）">補觸發</span>`
+          : "") +
+        (recordIsGated(r)
+          ? `<span class="badge svc" title="僅記錄（D5 或群組 auto_master 關閉）：這次觸發沒有派工，動作維持 record-only">僅記錄</span>`
+          : "");
       const lane = `<span class="badge ${r.lane === "control" ? "lane-c" : "lane-j"}">${r.lane === "control" ? "控制" : "研判"}</span>` +
         (r.edge ? `<span class="badge svc">邊緣</span>` : "");
       const cutLine = isCut ? `<div class="kv" style="color:#ff9d9d">${esc(fmtCutoff(r.cutoff))}</div>` : "";
@@ -2895,7 +2912,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         <td class="audit" title="${esc(fmtDate(r.ts, true))}">${fmtDate(r.ts)}</td>
         <td class="audit">${this._fmtClock(r.ts)}${r.repeat_count > 1 ? ` <span class="badge lane-c" title="相同內容連續出現 ${r.repeat_count} 次（已聚合為一筆）">×${r.repeat_count}</span>` : ""}</td>
         <td class="nm">${esc(r.group || "")}／${esc(r.rule || r.rule_id)}</td>
-        <td>${badge} ${lane}</td>
+        <td>${badge}${kindBadges} ${lane}</td>
         <td>${conds || cutLine || `<span class="audit">—</span>`}</td>
         <td>${acts}${cutLine}</td>
       </tr>`;
@@ -2930,14 +2947,15 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       <li><strong>雙軌語義</strong>：控制軌（含驅動類動作）＝first-match 有序鏈，依驅動目標劃分（v0.7.0）——目標與先手勝出規則重疊（實體群組展開為成員比對）才標記為遮蔽；目標不相涉的規則同一輪可全部執行；研判軌（無驅動類動作）＝evaluate-all，全部命中都記錄＋發事件。</li>
       <li><strong>D5 驅動開關</strong>（entry 級，預設關）：關＝只研判＋記錄，驅動類動作顯示「僅記錄」；研判類動作（服務／事件）不受 D5 閘控。</li>
       <li><strong>群組自動控制</strong>（auto_master，決策6）：手動＝控制軌暫停（研判軌仍記錄）；模式切換永不立即驅動——下次評估才接手。整合同時投射每群組一個 switch entity（同一條語義、兩個表面）。</li>
-      <li><strong>episode 鎗存</strong>：水位規則每個符合 episode 只 fire 一次，停止符合才 re-arm；邊緣規則每次穿越只 fire 一次。</li>
+      <li><strong>episode 鎖存</strong>：水位規則每個符合 episode 只 fire 一次，停止符合才 re-arm；邊緣規則每次穿越只 fire 一次。</li>
       <li><strong>持續時間／cooldown</strong>：條件持續 N 秒才驅動；cooldown＝動作最小間隔（預設 ${DEFAULT_COOLDOWN}s）。</li>
       <li><strong>最大運轉截止</strong>：引擎自己開始的運轉超過上限且條件仍成立→自動反向/停止＋截止記錄＋事件（絕不二次觸發）。</li>
       <li><strong>回授驗證</strong>：驅動後等待目標回報預期狀態（15s 窗口）；未確認只記錄「回授未確認」——絕不聲稱已停止。</li>
       <li><strong>獨佔</strong>：一個驅動目標只能被一個群組聲明——儲存時擋下衝突（claim_conflict）。</li>
       <li><strong>門檻值</strong>：三種來源（內部門檻值／外部 entity／固定值）；匯出＝per-門檻 opt-in，產生 number entity；收編（rollup-causal）門檻唯讀、值走其自身 entity。</li>
       <li><strong>動作資料佔位符</strong>：${PLACEHOLDER_KEYS.map((k) => `{${k}}`).join(" ")}——service_call／fire_event 的 data 模板，派工時自命中快照取值。</li>
-      <li><strong>稽核</strong>：每次命中（含 cooldown 抑制與截止）進環形緩衝＋事件；記錄顯示派工結果（已執行／失敗／跳過）與回授狀態。</li>
+      <li><strong>稽核</strong>：每次命中（含 cooldown 抑制、截止，並標註補觸發／僅記錄類別）進環形緩衝＋事件；記錄顯示派工結果（已執行／失敗／跳過）與回授狀態。</li>
+      <li><strong>觸發類別標註</strong>（引擎 v0.14.0+）：研判欄會標註不同於正常觸發的類別——<b>補觸發</b>（條件仍成立、但驅動目標處於相反既定狀態，引擎依 cooldown 補償觸發；開關在引擎 Options 的 reassert_enabled，v0.14.0 起預設關閉、需手動開啟）與<b>僅記錄</b>（D5 或群組 auto_master 關閉時，觸發成立但不派工）。可用「補觸發」「僅記錄」過濾器或相同關鍵字搜尋。</li>
       <li><strong>規則引用感測器</strong>：${refs.length ? refs.map((r) => this._entLabel(r)).join("、") : "（尚無）"}</li>
       <li><strong>Entity 顯示</strong>：規則中的 entity 以 friendly name 顯示（entity_id 收在 tooltip）；頁首「ID 附註」「狀態徽章」為兩個獨立開關，可疊加顯示，個人偏好存於瀏覽器（localStorage），全站預設由卡片設定 entity_detail_id／entity_detail_state 決定；entity 不存在時一律顯示 ID＋⚠，永不空白。</li>
       <li><strong>群組收合</strong>：規則鏈分頁每個群組標題最左側的 ▼／▶ 按鈕可收合／展開該群組的規則表（省畫面空間）；收合狀態以群組 id 存於本瀏覽器（個人偏好，與 ID 附註／狀態徽章同類）。收合中的群組仍可在標題列拖放規則（附加到末尾、自動展開）。收合純屬檢視偏好，不影響規則資料與派工。</li>
