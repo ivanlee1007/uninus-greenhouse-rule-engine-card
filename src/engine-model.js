@@ -1864,6 +1864,48 @@ export function recordMatchesQuery(rec, query, thresholdNames) {
   return recordHaystack(rec, thresholdNames).includes(q);
 }
 
+// ------------------------------------------------- records pagination (v0.28.0)
+// Page sizes offered by the 紀錄 tab's pager. The chosen size is a personal
+// preference (localStorage); the page NUMBER is session-only — the ring
+// shifts under the viewer as new records arrive, so a saved page number
+// would silently point at different content after a reload.
+export const REC_PAGE_SIZES = [20, 50, 100];
+export const REC_PAGE_DEFAULT = 20;
+
+/** Validate a saved page size against REC_PAGE_SIZES; fall back to default. */
+export function recPageSizeFromSaved(raw) {
+  const n = Number(raw);
+  return REC_PAGE_SIZES.includes(n) ? n : REC_PAGE_DEFAULT;
+}
+
+/**
+ * Slice one page out of an (already filtered) record list. Pure + clamping:
+ * an out-of-range page converges to the nearest valid one (1 … pageCount),
+ * an empty list is page 1 of 0 with no items (the card hides its pager then).
+ * `offset` is the index of the first item in the FULL list — the card's #
+ * column shows offset+i+1 so row numbers stay stable and meaningful across
+ * pages. Returns {items, page, pageCount, size, offset}.
+ */
+export function paginateList(list, page, pageSize) {
+  const items = Array.isArray(list) ? list : [];
+  const size = REC_PAGE_SIZES.includes(Number(pageSize))
+    ? Number(pageSize)
+    : REC_PAGE_DEFAULT;
+  const pageCount = Math.ceil(items.length / size);
+  const p = Math.min(
+    Math.max(1, Math.floor(Number(page)) || 1),
+    Math.max(1, pageCount)
+  );
+  const start = (p - 1) * size;
+  return {
+    items: items.slice(start, start + size),
+    page: p,
+    pageCount,
+    size,
+    offset: start,
+  };
+}
+
 // ------------------------------------------------------- test-fire (v0.20.0)
 // Pure helpers for the card's per-rule 測試（dry-run 預測）/ 實測（one-shot
 // real dispatch）panels. The engine halves live in the integration

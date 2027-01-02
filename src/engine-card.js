@@ -65,6 +65,7 @@ import {
   replaceImportGate, REPLACE_CONFIRM_TOKEN,
   recordIsGated, recordIsReassert,
   recordMatchesQuery,
+  paginateList, REC_PAGE_SIZES, REC_PAGE_DEFAULT, recPageSizeFromSaved,
   opLabel, fmtOpUser, opIsError, fmtOpDetail,
   resetActionDataForKind,
   ruleBaseline,
@@ -117,6 +118,11 @@ const GROUP_COLLAPSE_KEY = "uninus-ec-groupcollapse";
 // v0.17.1: last active tab — personal view preference (localStorage), so a
 // browser reload lands on the tab the user was working in (was: always 總覽).
 const TAB_KEY = "uninus-ec-tab";
+// v0.28.0: records page size — personal view preference (localStorage),
+// same class as the tab/collapse keys. The page NUMBER is session-only:
+// the ring shifts as new records arrive, so a saved page would silently
+// point at different content after a reload.
+const REC_PAGE_SIZE_KEY = "uninus-ec-size";
 // v0.15.1: crisp theme-aware fold chevron (inline SVG) — replaces the
 // ▼/▶ text glyphs (user feedback: 太俗). Points down when expanded,
 // right when collapsed; the stroke follows currentColor (light/dark
@@ -342,6 +348,11 @@ const STYLES = `
   .rc .fbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
   .rc .fbar input { width: 220px; }
   .rc .fbar .count { color: var(--secondary-text-color, #7d8b99); font-size: 12px; margin-left: auto; }
+  /* v0.28.0: records pager — page indicator between the ‹ › buttons, the
+     size select pinned right. */
+  .rc .recpager { margin-top: 8px; }
+  .rc .recpager .pgnum { color: var(--secondary-text-color, #7d8b99); font-size: 12px; min-width: 96px; text-align: center; }
+  .rc .recpager .pgsize { margin-left: auto; }
   .rc .kv { color: var(--secondary-text-color, #9fb0c0); font-size: 12px; margin: 1px 0; }
   .rc .ov-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); }
   .rc .ov-card { border: 1px solid var(--divider-color, #4a505c); border-radius: 8px; padding: 10px; }
@@ -511,6 +522,13 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
     // v0.26.0: records-tab string search (in-memory, per session — the
     // 規則鏈 -filter box is the same kind of transient view state).
     this._recQuery = "";
+    // v0.28.0: records pagination — page number is session state; the page
+    // size is a persisted personal preference (validated on load).
+    this._recPage = 1;
+    this._recPageSize = REC_PAGE_DEFAULT;
+    try {
+      this._recPageSize = recPageSizeFromSaved(localStorage.getItem(REC_PAGE_SIZE_KEY));
+    } catch { /* storage blocked (private mode etc.) */ }
     this._faultEntities = {};
     this._ioImport = null;
     this._ioScope = "all"; // "all" | "one" | "custom"
@@ -634,7 +652,9 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       const [gl, recRes, regRes, demRes, egRes, shRes, opsRes] = await Promise.all([
         this._hass.connection.sendMessagePromise({ type: D + "groups_list", entry_id: entryId }),
         this._hass.connection
-          .sendMessagePromise({ type: D + "records_list", entry_id: entryId, limit: 100 })
+          // v0.28.0: fetch the FULL ring (the engine caps storage at 200) —
+          // the 紀錄 tab paginates now, so there is no reason to cap at 100.
+          .sendMessagePromise({ type: D + "records_list", entry_id: entryId, limit: 200 })
           .catch(() => ({ records: [] })),
         this._hass.connection
           .sendMessagePromise({ type: "config/entity_registry/list" })
@@ -2855,12 +2875,13 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
   }
 
   // ------------------------------------------------------------------ 紀錄
-  _renderRecordsTab() {
+  /** v0.28.0: the filter/search predicate as a method — the pager handlers
+   *  recompute the filtered list with it (single source of truth). */
+  _recFilteredList() {
     const flt = this._recFilter;
     const q = this._recQuery;
     const thn = this._thrNames();
-    const all = this._records || [];
-    const list = all.filter((r) => {
+    return (this._records || []).filter((r) => {
       if (flt === "hits" && (r.cooldown_skipped || isCutoffRecord(r))) return false;
       if (flt === "cooldown" && !r.cooldown_skipped) return false;
       if (flt === "cutoff" && !isCutoffRecord(r)) return false;
@@ -2869,6 +2890,27 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       if (flt === "actions" && !(r.actions || []).length) return false;
       return recordMatchesQuery(r, q, thn);
     });
+  }
+
+  /** v0.28.0: after a page flip, bring the table's first row into view —
+   *  the reader flips at the bottom of the table and should not have to
+   *  scroll back up manually (same rAF pattern as _scrollTo). */
+  _recScrollTop() {
+    requestAnimationFrame(() => {
+      this._el.querySelector("table.ft")?.scrollIntoView({ block: "start", behavior: "smooth" });
+    });
+  }
+
+  _renderRecordsTab() {
+    const flt = this._recFilter;
+    const q = this._recQuery;
+    const thn = this._thrNames();
+    const all = this._records || [];
+    const list = this._recFilteredList();
+    // v0.28.0: paginate the filtered list. The clamped page is written back
+    // so a shrinking list (filter change / refresh) never strands the view.
+    const pg = paginateList(list, this._recPage, this._recPageSize);
+    this._recPage = pg.page;
     let html = `<div class="fbar">
       <button data-act="rec-filter" data-f="all" class="btn ${flt === "all" ? "" : "sec"}">全部</button>
       <button data-act="rec-filter" data-f="hits" class="btn ${flt === "hits" ? "" : "sec"}">命中</button>
@@ -2878,11 +2920,11 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       <button data-act="rec-filter" data-f="cutoff" class="btn ${flt === "cutoff" ? "" : "sec"}">截止</button>
       <button data-act="rec-filter" data-f="actions" class="btn ${flt === "actions" ? "" : "sec"}">動作</button>
       <input data-act="rec-q" value="${esc(q)}" placeholder="搜尋：群組／規則／條件／動作／日期…" title="字串搜尋（不分大小寫）：比對群組、規則、條件快照、動作派工結果、補觸發／僅記錄標記與日期時間" style="width:250px">
-      <span class="count">${list.length} / ${all.length} 筆</span>
+      <span class="count" title="符合＝通過目前篩選／搜尋的筆數；載入＝從環形緩衝載入的筆數——不是頁碼">符合 ${list.length} / 載入 ${all.length} 筆</span>
       <button data-act="rec-refresh" class="btn sec">重新整理</button>
     </div>`;
     html += `<table class="ft"><thead><tr><th>#</th><th>日期</th><th>時間</th><th>群組／規則</th><th>研判</th><th>條件快照</th><th>動作（派工結果）</th></tr></thead><tbody>`;
-    list.forEach((r, i) => {
+    pg.items.forEach((r, i) => {
       const conds = (r.conditions || []).map((c) => `<div class="kv">${esc(fmtSnapshot(c, thn))}</div>`).join("");
       const isCut = isCutoffRecord(r);
       const badge = isCut
@@ -2908,7 +2950,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           ? `<span class="audit">—（cooldown 抑制）</span>`
           : `<span class="audit">—</span>`;
       html += `<tr class="${isCut ? "tr-cut" : ""}">
-        <td class="audit">${i + 1}</td>
+        <td class="audit" title="符合清單中的流水號（跨頁連續）">${pg.offset + i + 1}</td>
         <td class="audit" title="${esc(fmtDate(r.ts, true))}">${fmtDate(r.ts)}</td>
         <td class="audit">${this._fmtClock(r.ts)}${r.repeat_count > 1 ? ` <span class="badge lane-c" title="相同內容連續出現 ${r.repeat_count} 次（已聚合為一筆）">×${r.repeat_count}</span>` : ""}</td>
         <td class="nm">${esc(r.group || "")}／${esc(r.rule || r.rule_id)}</td>
@@ -2927,6 +2969,20 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       html += `<tr><td colspan="7" class="muted" style="padding:10px">${msg}</td></tr>`;
     }
     html += `</tbody></table>`;
+    // v0.28.0: pager below the table — hidden when there is nothing to page.
+    if (list.length) {
+      const dis = (b) => (b ? " disabled" : "");
+      html += `<div class="fbar recpager">
+        <button data-act="rec-page" data-p="first" class="btn sec"${dis(pg.page <= 1)} title="第一頁">«</button>
+        <button data-act="rec-page" data-p="prev" class="btn sec"${dis(pg.page <= 1)} title="上一頁">‹ 上一頁</button>
+        <span class="pgnum">第 ${pg.page} / ${pg.pageCount} 頁</span>
+        <button data-act="rec-page" data-p="next" class="btn sec"${dis(pg.page >= pg.pageCount)} title="下一頁">下一頁 ›</button>
+        <button data-act="rec-page" data-p="last" class="btn sec"${dis(pg.page >= pg.pageCount)} title="最後頁">»</button>
+        <label class="ck pgsize" title="每頁顯示筆數（個人偏好，存於本瀏覽器）">每頁
+          <select data-act="rec-page-size">${REC_PAGE_SIZES.map((s) => `<option value="${s}"${s === pg.size ? " selected" : ""}>${s}</option>`).join("")}</select> 筆
+        </label>
+      </div>`;
+    }
     return html;
   }
 
@@ -2956,6 +3012,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
       <li><strong>動作資料佔位符</strong>：${PLACEHOLDER_KEYS.map((k) => `{${k}}`).join(" ")}——service_call／fire_event 的 data 模板，派工時自命中快照取值。</li>
       <li><strong>稽核</strong>：每次命中（含 cooldown 抑制、截止，並標註補觸發／僅記錄類別）進環形緩衝＋事件；記錄顯示派工結果（已執行／失敗／跳過）與回授狀態。</li>
       <li><strong>觸發類別標註</strong>（引擎 v0.14.0+）：研判欄會標註不同於正常觸發的類別——<b>補觸發</b>（條件仍成立、但驅動目標處於相反既定狀態，引擎依 cooldown 補償觸發；開關在引擎 Options 的 reassert_enabled，v0.14.0 起預設關閉、需手動開啟）與<b>僅記錄</b>（D5 或群組 auto_master 關閉時，觸發成立但不派工）。可用「補觸發」「僅記錄」過濾器或相同關鍵字搜尋。</li>
+      <li><strong>紀錄分頁</strong>（v0.28.0）：紀錄以每頁 20／50／100 筆分頁顯示——每頁筆數是個人偏好（存於本瀏覽器），頁碼僅本次工作階段有效（緩衝會隨新紀錄變動，存的頁碼會指到不同內容）。表格下方「« ‹ 下一頁 › »」翻頁；「#」欄是符合清單中的流水號、跨頁連續。計數「符合 X / 載入 Y 筆」＝通過篩選的筆數／已載入的紀錄數，不是頁碼。</li>
       <li><strong>規則引用感測器</strong>：${refs.length ? refs.map((r) => this._entLabel(r)).join("、") : "（尚無）"}</li>
       <li><strong>Entity 顯示</strong>：規則中的 entity 以 friendly name 顯示（entity_id 收在 tooltip）；頁首「ID 附註」「狀態徽章」為兩個獨立開關，可疊加顯示，個人偏好存於瀏覽器（localStorage），全站預設由卡片設定 entity_detail_id／entity_detail_state 決定；entity 不存在時一律顯示 ID＋⚠，永不空白。</li>
       <li><strong>群組收合</strong>：規則鏈分頁每個群組標題最左側的 ▼／▶ 按鈕可收合／展開該群組的規則表（省畫面空間）；收合狀態以群組 id 存於本瀏覽器（個人偏好，與 ID 附註／狀態徽章同類）。收合中的群組仍可在標題列拖放規則（附加到末尾、自動展開）。收合純屬檢視偏好，不影響規則資料與派工。</li>
@@ -4476,6 +4533,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         case "rec-filter":
           node.addEventListener("click", () => {
             this._recFilter = node.getAttribute("data-f") || "all";
+            this._recPage = 1; // v0.28.0: a new filter restarts pagination
             this._render();
           });
           break;
@@ -4487,6 +4545,7 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
           // and the caret (same pattern as the 規則鏈 -filter box).
           const applyRecQ = () => {
             this._recQuery = node.value;
+            this._recPage = 1; // v0.28.0: a new query restarts pagination
             this._refocus = "recq";
             this._render();
           };
@@ -4499,6 +4558,30 @@ export class UninusGreenhouseRuleEngineCard extends HTMLElement {
         }
         case "rec-refresh":
           node.addEventListener("click", () => this._loadState());
+          break;
+        // v0.28.0: records pagination. The page number is session state and
+        // the clamped value is re-rendered, so out-of-range clicks are safe.
+        case "rec-page":
+          node.addEventListener("click", () => {
+            if (node.disabled) return;
+            const cur = paginateList(this._recFilteredList(), this._recPage, this._recPageSize);
+            const p = node.getAttribute("data-p");
+            if (p === "first") this._recPage = 1;
+            else if (p === "prev") this._recPage = cur.page - 1;
+            else if (p === "next") this._recPage = cur.page + 1;
+            else if (p === "last") this._recPage = cur.pageCount;
+            this._render();
+            this._recScrollTop();
+          });
+          break;
+        case "rec-page-size":
+          node.addEventListener("change", () => {
+            this._recPageSize = recPageSizeFromSaved(node.value);
+            this._recPage = 1;
+            try { localStorage.setItem(REC_PAGE_SIZE_KEY, String(this._recPageSize)); } catch { /* ignore */ }
+            this._render();
+            this._recScrollTop();
+          });
           break;
         // --- io
         case "io-scope":

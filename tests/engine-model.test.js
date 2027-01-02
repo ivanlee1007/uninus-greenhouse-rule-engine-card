@@ -16,6 +16,7 @@ import {
   epDomainLabel, epDomainIcon, epStateChip, epPushRecent, epSectionize,
   fmtHit, fmtActionStatus, isCutoffRecord, fmtCutoff, fmtDate, fmtClock, fmtSnapshot,
   recordHaystack, recordMatchesQuery, recordKind,
+  paginateList, recPageSizeFromSaved, REC_PAGE_SIZES, REC_PAGE_DEFAULT,
   feedbackExpectedState, fireActionWhat, fmtFireStepStatus, fmtFireStepDetail,
   fireElapsedSec, fireDelayRemainSec, ruleBaseline, ruleDirtyJson,
   fmtDemand, demandMemberText,
@@ -2168,4 +2169,73 @@ test("recordMatchesQuery: threshold NAME resolves, raw id also matches", () => {
   assert.ok(recordMatchesQuery(rec, "\u9ad8\u6eab\u9580\u6abb", thn)); // displayed name
   assert.ok(recordMatchesQuery(rec, "th1", thn));                          // raw id fallback
   assert.ok(recordMatchesQuery(rec, "30", thn));                           // current value
+});
+
+// ------------------------------------------------- records pagination (v0.28.0)
+test("paginateList: slices pages, clamps out-of-range pages, computes offsets", () => {
+  const list = Array.from({ length: 45 }, (_, i) => ({ id: i }));
+  // 45 items @ 20/page → 3 pages
+  let pg = paginateList(list, 1, 20);
+  assert.equal(pg.pageCount, 3);
+  assert.equal(pg.items.length, 20);
+  assert.equal(pg.offset, 0);
+  assert.equal(pg.items[0].id, 0);
+  pg = paginateList(list, 2, 20);
+  assert.equal(pg.items.length, 20);
+  assert.equal(pg.offset, 20);
+  assert.equal(pg.items[0].id, 20);
+  pg = paginateList(list, 3, 20);
+  assert.equal(pg.items.length, 5); // partial last page
+  assert.equal(pg.offset, 40);
+  assert.equal(pg.items[pg.items.length - 1].id, 44);
+  // Clamping: page 99 → last page; page 0 / negative / NaN → page 1
+  assert.equal(paginateList(list, 99, 20).page, 3);
+  assert.equal(paginateList(list, 99, 20).items[0].id, 40);
+  assert.equal(paginateList(list, 0, 20).page, 1);
+  assert.equal(paginateList(list, -3, 20).page, 1);
+  assert.equal(paginateList(list, NaN, 20).page, 1);
+  assert.equal(paginateList(list, "2", 20).page, 2); // numeric string coerces
+  // Exact multiples: 40 items @ 20 → exactly 2 pages, no empty third page
+  const exact = Array.from({ length: 40 }, (_, i) => i);
+  assert.equal(paginateList(exact, 2, 20).pageCount, 2);
+  assert.equal(paginateList(exact, 2, 20).items.length, 20);
+});
+
+test("paginateList: empty list and invalid page size", () => {
+  // Empty list → 0 pages, empty items, page stays 1 (card hides the pager)
+  const empty = paginateList([], 1, 20);
+  assert.equal(empty.pageCount, 0);
+  assert.equal(empty.items.length, 0);
+  assert.equal(empty.page, 1);
+  // Non-array input is treated as empty, never throws
+  assert.equal(paginateList(null, 1, 20).pageCount, 0);
+  // Page size not in REC_PAGE_SIZES falls back to the default (20)
+  const list = Array.from({ length: 45 }, (_, i) => i);
+  assert.equal(paginateList(list, 1, 7).size, REC_PAGE_DEFAULT);
+  assert.equal(paginateList(list, 1, 7).items.length, REC_PAGE_DEFAULT);
+  assert.equal(paginateList(list, 1, null).size, REC_PAGE_DEFAULT);
+  assert.equal(paginateList(list, 1, "abc").size, REC_PAGE_DEFAULT);
+  // A valid non-default size is honored
+  assert.equal(paginateList(list, 1, 50).size, 50);
+  assert.equal(paginateList(list, 1, 50).pageCount, 1);
+  assert.equal(paginateList(list, 2, 50).pageCount, 1);
+  assert.equal(paginateList(list, 2, 50).page, 1); // out-of-range page clamps…
+  assert.equal(paginateList(list, 2, 50).items.length, 45); // …and yields page 1's items
+});
+
+test("recPageSizeFromSaved: validates stored preference against REC_PAGE_SIZES", () => {
+  assert.equal(recPageSizeFromSaved("20"), 20);
+  assert.equal(recPageSizeFromSaved("50"), 50);
+  assert.equal(recPageSizeFromSaved("100"), 100);
+  assert.equal(recPageSizeFromSaved(50), 50); // numeric (not string) input
+  // Invalid / missing / legacy values fall back to the default
+  assert.equal(recPageSizeFromSaved(null), REC_PAGE_DEFAULT);
+  assert.equal(recPageSizeFromSaved(undefined), REC_PAGE_DEFAULT);
+  assert.equal(recPageSizeFromSaved(""), REC_PAGE_DEFAULT);
+  assert.equal(recPageSizeFromSaved("7"), REC_PAGE_DEFAULT);
+  assert.equal(recPageSizeFromSaved("abc"), REC_PAGE_DEFAULT);
+  assert.equal(recPageSizeFromSaved("-20"), REC_PAGE_DEFAULT);
+  // The offered sizes are exactly the accepted set
+  assert.deepEqual(REC_PAGE_SIZES, [20, 50, 100]);
+  REC_PAGE_SIZES.forEach((s) => assert.equal(recPageSizeFromSaved(String(s)), s));
 });
